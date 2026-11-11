@@ -172,7 +172,9 @@ def test_quadlet_rules():
     q.optionxform = str
     q.read_string(text)
     c, s = q["Container"], q["Service"]
-    assert c["Image"] == "registry.havora-it.de/havora-sign/documenso:2.21"
+    # Herstellerimage per Digest, kein Spiegel und kein AutoUpdate (ADR 0024/0044)
+    assert c["Image"] == "docker.io/documenso/documenso@sha256:41a69062febc915d1508b87be8c5bbe72ecd3c49232ddcd983490f5f7832f053"
+    assert "AutoUpdate" not in c
     assert c["PublishPort"].startswith("127.0.0.1:8236:")
     assert c["Notify"] == "healthy" and c["HealthOnFailure"] == "kill"
     assert c["ReadOnly"] == "true" and c["DropCapability"] == "all"

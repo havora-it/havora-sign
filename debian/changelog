@@ -1,7 +1,8 @@
 havora-sign (0.1.0) unstable; urgency=medium
 
   * Erste Fassung: Modul sign (elektronische Unterschrift auf Basis von
-    Documenso 2.21, offizielles Image unverändert) als Testmodul nur für
+    Documenso 2.21, offizielles Image unverändert, direkt vom Hersteller
+    per Digest, kein Spiegel nach ADR 0024) als Testmodul nur für
     havora-testing (Havora-Channel: testing, ADR 0044). Quadlet
     havora-sign-documenso (rootless, read-only, eigener Start mit exec,
     Healthcheck, Notify=healthy, HealthOnFailure=kill, MemoryHigh/Max),

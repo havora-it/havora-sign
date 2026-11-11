@@ -14,7 +14,8 @@
 #
 # Bestandteile:
 # - Container havora-sign-documenso (rootless als hv-sign, offizielles Image
-#   unverändert, gespiegelt). Documenso kann keinen Unix-Socket (HOSTNAME
+#   unverändert, direkt vom Hersteller per Digest, kein Spiegel nach ADR
+#   0024). Documenso kann keinen Unix-Socket (HOSTNAME
 #   fest 0.0.0.0, Port 3000): Caddy erreicht es über 127.0.0.1:8236
 #   (Ausnahme nach ADR 0037).
 # - havora-sign-bridge.service (hv-sign, Python aus Debian): nimmt die

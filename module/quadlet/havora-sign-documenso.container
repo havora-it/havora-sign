@@ -1,5 +1,10 @@
-# Elektronische Unterschrift (Documenso, offizielles Image unverändert,
-# gespiegelt; ADR 0044). Beim Start wendet der Container die Migrationen auf
+# Elektronische Unterschrift (Documenso, offizielles Image unverändert;
+# ADR 0044). Das Image enthält Code unter der Enterprise-Lizenz von
+# Documenso: nach ADR 0024 kein Spiegel in registry.havora-it.de, sondern
+# direkt vom Hersteller, festgenagelt per Digest des Manifest-Index (v2.21.1,
+# amd64 + arm64). Ohne cosign-Signatur: policy.json von havora-host nimmt
+# genau dieses Repository an (havora-core >= 0.131.0). Kein AutoUpdate (geht
+# nur mit Tag): eine neue Version kommt als neues Paket mit neuem Digest. Beim Start wendet der Container die Migrationen auf
 # die Datenbank sign im gemeinsamen PostgreSQL an (havora-postgres, über
 # 169.254.1.3) und lauscht dann auf Port 3000, auf dem Host nur
 # 127.0.0.1:8236 für havora-proxy (kein Unix-Socket möglich, Ausnahme nach
@@ -13,7 +18,7 @@ After=network-online.target
 ConditionPathExists=%h/seal/seal.env
 
 [Container]
-Image=registry.havora-it.de/havora-sign/documenso:2.21
+Image=docker.io/documenso/documenso@sha256:41a69062febc915d1508b87be8c5bbe72ecd3c49232ddcd983490f5f7832f053
 ContainerName=havora-sign-documenso
 # PostgreSQL, Authelia, Stalwart und die Brücke erreicht der Container über
 # 127.0.0.1 des Hosts: 169.254.1.3 (pasta), dort leitet nftables 443 auf
@@ -51,7 +56,6 @@ HealthRetries=3
 Notify=healthy
 HealthOnFailure=kill
 StopTimeout=20
-AutoUpdate=registry
 
 [Service]
 Restart=on-failure
