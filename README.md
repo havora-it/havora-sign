@@ -10,6 +10,10 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
   elektronische Signatur, Siegel, Zeitstempel). Gestaltungsleitfaden und
   Grenzen (Schriftform, QES): freehold-docs `kunden/vertraege-gestalten.md`,
   `kunden/qes-ueber-vda.md`. Keine Rechtsberatung.
+- CPU: Das Image von Documenso braucht auf amd64 mindestens x86-64-v2
+  (sharp startet sonst nicht: „Prebuilt binaries for Linux x64 require v2
+  microarchitecture“). Aktuelle VPS erfüllen das; bei Proxmox-VMs den
+  CPU-Typ nicht auf `kvm64` lassen (z. B. `x86-64-v2-AES` oder `host`).
 - Signierseiten öffentlich, Verwaltung, Anmeldung (nur SSO) und API nur intern
   (exposure `sign.signing`).
 - Die Brücke legt jeden fertigen Vertrag in Paperless ab: Korrespondent aus der
