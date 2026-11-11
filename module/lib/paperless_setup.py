@@ -128,8 +128,13 @@ def run(spec):
 
         view = SavedView.objects.filter(name=VIEW, owner=None).first()
         if view is None:
+            # show_on_dashboard/show_in_sidebar gibt es nur bis Paperless 2.14
+            # (danach Oberflächen-Einstellung je Nutzer): nur setzen, was das
+            # Modell kennt
+            known = {f.name for f in SavedView._meta.get_fields()}
+            extra = {k: v for k, v in {"show_on_dashboard": False, "show_in_sidebar": True}.items() if k in known}
             view = SavedView.objects.create(
-                name=VIEW, owner=None, show_on_dashboard=False, show_in_sidebar=True,
+                name=VIEW, owner=None, **extra,
                 sort_field="correspondent__name", sort_reverse=False,
                 display_fields=["title", "correspondent", f"custom_field_{fields['Signaturstatus']}",
                                 f"custom_field_{fields['Unterzeichnet am']}",
