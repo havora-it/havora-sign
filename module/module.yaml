@@ -93,13 +93,13 @@ exposure:
     paths:
       - path: /
         zone: internal
-        reason: {de: Verwaltung, Anmeldung und API (alles außer den Signierseiten), en: Administration, login and API (everything except the signing pages)}
+        reason: {de: "Verwaltung, Anmeldung und API (alles außer den Signierseiten)", en: "Administration, login and API (everything except the signing pages)"}
       - path: /sign/
         zone: public
         reason: {de: Signierseite (Link aus der Mail), en: Signing page (link from the mail)}
       - path: /api/v1/
         zone: "off"
-        reason: {de: alte API, nicht gebraucht, en: legacy API, not used}
+        reason: {de: "alte API, nicht gebraucht", en: "legacy API, not used"}
       - path: /api/jobs/
         zone: "off"
         reason: {de: interne Jobs (nur Documenso selbst), en: internal jobs (Documenso only)}

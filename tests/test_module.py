@@ -441,3 +441,12 @@ def test_status_container_down(tmp_path):
                          text=True).stdout.splitlines()
     assert out[0].startswith('2 "Elektronische Unterschrift" - Container nicht aktiv')
     assert out[1].startswith('2 "Unterschrift Ablage" - Brücke nicht erreichbar')
+
+
+def test_texts_have_de_and_en():
+    """Flow-Mappings mit Kommas im Text zerfallen sonst in falsche Schlüssel."""
+    texts = [p["reason"] for e in META["exposure"] for p in e["paths"]]
+    texts += [e[k] for e in META["exposure"] for k in ("label", "reason")]
+    texts += [t[k] for t in META["portal"] for k in ("title", "description")]
+    for text in texts:
+        assert set(text) == {"de", "en"} and all(isinstance(v, str) for v in text.values()), text
