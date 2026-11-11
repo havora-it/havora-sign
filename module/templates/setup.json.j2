@@ -1,0 +1,19 @@
+{#- Einstellungen der Einrichtung (bin/setup, root). Ohne Secrets: Tokens
+    liest bin/setup aus bridge.json im Home von hv-sign. -#}
+{%- set sign = config.sign -%}
+{%- set org = sign.organisation_name | default(config.customer.name) -%}
+{{ {"home": home,
+    "domain": config.domain.primary,
+    "organisation_name": org,
+    "service_email": "havora-sign@" ~ config.domain.primary,
+    "admins": sign.access.admins,
+    "timezone": config.customer.timezone,
+    "webhook_url": "http://169.254.1.3:8237/hook/documenso",
+    "hide_documenso_footer": sign.hide_documenso_footer,
+    "company_details": sign.company_details | default(org),
+    "seal": {"mode": sign.seal.mode,
+             "file": sign.seal.file | default(none),
+             "passphrase_file": sign.seal.passphrase_file | default(none),
+             "subject": sign.seal.subject | default(org ~ " Dokumentensiegel")},
+    "paperless": {"document_type": sign.paperless.document_type,
+                  "audit_document_type": sign.paperless.audit_document_type}} | tojson(indent=2) }}

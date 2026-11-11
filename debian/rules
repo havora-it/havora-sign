@@ -1,0 +1,9 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+# Units aktiviert havora apply (module.yaml: enable), nicht das Paket
+override_dh_installsystemd:
+	dh_installsystemd --name=havora-sign-bridge --no-enable --no-start --no-stop-on-upgrade
+	dh_installsystemd --name=havora-sign-reconcile --no-enable --no-start --no-stop-on-upgrade
+	dh_installsystemd --name=havora-sign-setup --no-enable --no-start --no-stop-on-upgrade

@@ -1,0 +1,34 @@
+# Von havora verwaltet (Modul sign) – nicht von Hand ändern.
+# Elektronische Unterschrift (Documenso), exposure sign.signing (ADR 0042,
+# Entscheidung E2): Die Signierseiten sind öffentlich (Unterzeichner kommen
+# über den Link aus der Mail), alles andere nur intern
+# (havora-only-internal, havora-proxy >= 0.24.0): Verwaltung, Anmeldung,
+# API v2, Admin. Documenso lauscht nur auf 127.0.0.1:8236 (kann keinen
+# Unix-Socket, Ausnahme nach ADR 0037).
+# Die Liste öffentlicher Pfade gilt für Documenso 2.21 (Router und
+# Remix-Routen); bei jeder neuen Linie im E2E von außen prüfen.
+{{ hostname('sign') }} {
+	import havora-{{ visibility('sign') }}
+	# Nie erreichbar: alte API, interne Jobs, Weiterleitung zu PostHog,
+	# CSC (EE) und KI
+	@sign_off path /api/v1 /api/v1/* /api/jobs /api/jobs/* /ingest /ingest/* /api/csc /api/csc/* /api/ai /api/ai/*
+	respond @sign_off 404
+	# Öffentlich: Signierseite und was sie lädt (tRPC und Dateien mit dem
+	# Token des Unterzeichners, statische Dateien, Branding, Sprache)
+	@sign_public path /sign/* /d/* /embed/* /report/* /articles/* /api/trpc/* /api/files/* /api/branding/* /api/avatar/* /api/locale /api/theme /__manifest /assets/* /static/* /fonts/* /favicon* /apple-touch-icon.png /android-chrome-* /site.webmanifest /robots.txt /opengraph-image.jpg
+	handle @sign_public {
+		reverse_proxy 127.0.0.1:8236 {
+			# IP im Prüfprotokoll: nur die Adresse, die Caddy sieht (ein
+			# mitgeschicktes X-Forwarded-For wäre fälschbar)
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+	handle {
+		import havora-only-internal
+		reverse_proxy 127.0.0.1:8236 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}

@@ -1,0 +1,13 @@
+[Unit]
+Description=Havora Workspace: Elektronische Unterschrift regelmäßig abgleichen (Mitglieder, Siegel)
+
+[Timer]
+OnActiveSec=1min
+OnBootSec=5min
+# Neue SSO-Konten kommen so spätestens nach 15 min in die gemeinsame
+# Organisation
+OnUnitActiveSec=15min
+Unit=havora-sign-setup.service
+
+[Install]
+WantedBy=timers.target

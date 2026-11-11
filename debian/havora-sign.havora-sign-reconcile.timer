@@ -1,0 +1,11 @@
+[Unit]
+Description=Havora Workspace: Abgleich elektronische Unterschrift stündlich
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+Unit=havora-sign-reconcile.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,20 @@
+havora-sign (0.1.0) unstable; urgency=medium
+
+  * Erste Fassung: Modul sign (elektronische Unterschrift auf Basis von
+    Documenso 2.21, offizielles Image unverändert) als Testmodul nur für
+    havora-testing (Havora-Channel: testing, ADR 0044). Quadlet
+    havora-sign-documenso (rootless, read-only, eigener Start mit exec,
+    Healthcheck, Notify=healthy, HealthOnFailure=kill, MemoryHigh/Max),
+    Telemetrie und Update-Abrufe aus, Datenbank im gemeinsamen
+    PostgreSQL, Anmeldung nur per SSO (ID-Token mit Name und Mail),
+    Signierseiten öffentlich und Verwaltung intern (exposure
+    sign.signing), Siegel aus eigener CA oder PKCS#12-Datei, ein
+    Zeitstempeldienst (DigiCert). Einrichtung (havora-sign-setup.timer):
+    gemeinsame Organisation, Team, Mitglieder, Einstellungen (Deutsch,
+    Prüfprotokoll im PDF), API-Token und Webhook; in Paperless
+    Dienstnutzer, Felder, Typen und Ansicht. Brücke
+    (havora-sign-bridge.service, stündlicher Abgleich): Ablage in Paperless
+    mit Feldern, Prüfprotokoll als verknüpftes Dokument, Sichtprüfung
+    verdeckter Vorlagentexte. Statusprüfung.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 11 Nov 2026 16:00:00 +0100

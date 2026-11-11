@@ -1,0 +1,18 @@
+[Unit]
+Description=Havora Workspace: Abgleich elektronische Unterschrift → Dokumentenarchiv
+After=havora-unlock.service havora-sign-bridge.service
+ConditionPathIsMountPoint=/srv/hv/sign
+ConditionPathExists=/srv/hv/sign/bridge.json
+
+[Service]
+Type=oneshot
+User=hv-sign
+Group=hv-sign
+ExecStart=/usr/share/havora/modules/sign/bin/bridge reconcile
+TimeoutStartSec=1800
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/hv/sign
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=256M

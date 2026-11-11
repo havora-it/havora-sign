@@ -1,0 +1,66 @@
+# Elektronische Unterschrift (Documenso, offizielles Image unverändert,
+# gespiegelt; ADR 0044). Beim Start wendet der Container die Migrationen auf
+# die Datenbank sign im gemeinsamen PostgreSQL an (havora-postgres, über
+# 169.254.1.3) und lauscht dann auf Port 3000, auf dem Host nur
+# 127.0.0.1:8236 für havora-proxy (kein Unix-Socket möglich, Ausnahme nach
+# ADR 0037). Einstellungen und Secrets in %h/documenso.env (0600, von
+# havora apply gerendert), Passwort des Siegels in %h/seal/seal.env (von
+# bin/setup).
+[Unit]
+Description=Havora: Elektronische Unterschrift (Documenso, Testmodul)
+After=network-online.target
+# Ohne Siegel startet Documenso zwar, kann aber nicht versiegeln
+ConditionPathExists=%h/seal/seal.env
+
+[Container]
+Image=registry.havora-it.de/havora-sign/documenso:2.21
+ContainerName=havora-sign-documenso
+# PostgreSQL, Authelia, Stalwart und die Brücke erreicht der Container über
+# 127.0.0.1 des Hosts: 169.254.1.3 (pasta), dort leitet nftables 443 auf
+# Caddy um
+Network=pasta:--map-host-loopback,169.254.1.3
+AddHost={{ hostname('sso') }}:169.254.1.3
+{% if config.mail is defined %}
+AddHost={{ hostname('mail') }}:169.254.1.3
+{% endif %}
+PublishPort=127.0.0.1:8236:3000/tcp
+# Root des Containers = hv-sign (rootless): liest das Siegel aus dem Home
+User=0:0
+Volume=%h/seal:/opt/havora/seal:ro
+Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+EnvironmentFile=%h/documenso.env
+EnvironmentFile=%h/seal/seal.env
+# start.sh reicht SIGTERM nicht weiter (node ohne exec): eigener Start mit
+# exec, sonst dauert jeder Stopp bis zum Timeout (Spike 2026-11-10)
+Exec=sh -c 'npx prisma migrate deploy --schema ../../packages/prisma/schema.prisma && HOSTNAME=0.0.0.0 exec node build/server/main.js'
+ReadOnly=true
+# npx und Prisma schreiben Caches unter $HOME bzw. /tmp
+Tmpfs=/tmp:rw,size=256m,mode=1777
+Environment=HOME=/tmp
+NoNewPrivileges=true
+DropCapability=all
+LogDriver=journald
+LogOpt=tag=documenso
+# /api/health prüft Datenbank und Zertifikat (wget im Image)
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:3000/api/health
+HealthInterval=30s
+HealthTimeout=10s
+# Erster Start: Image und 168 Migrationen (Spike ~25 s)
+HealthStartPeriod=300s
+HealthRetries=3
+Notify=healthy
+HealthOnFailure=kill
+StopTimeout=20
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=900
+# Gemessen im Spike (2.21.1): 396 MB Leerlauf, Spitze 486 MB beim
+# Versiegeln
+MemoryHigh=700M
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

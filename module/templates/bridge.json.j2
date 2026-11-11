@@ -1,0 +1,15 @@
+{#- Zugang der Brücke (bin/bridge als hv-sign): Documenso direkt über
+    127.0.0.1:8236, Paperless über Caddy (dms.<domain>, intern erreichbar
+    vom Server). Enthält Secrets (0600 hv-sign). -#}
+{%- set sign = config.sign -%}
+{{ {"documenso_url": "http://127.0.0.1:8236",
+    "documenso_token": "api_" ~ secret('sign_api_token'),
+    "webhook_secret": secret('sign_webhook_secret'),
+    "listen": "127.0.0.1:8237",
+    "paperless_url": "https://" ~ hostname('dms'),
+    "paperless_token": secret('sign_paperless_token')[:40],
+    "document_type": sign.paperless.document_type,
+    "audit_document_type": sign.paperless.audit_document_type,
+    "visual_check": sign.visual_check,
+    "timezone": config.customer.timezone,
+    "state_dir": home ~ "/bridge"} | tojson(indent=2) }}

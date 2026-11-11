@@ -1,3 +1,42 @@
 # havora-sign
 
-Havora Workspace – elektronische Unterschrift (Documenso, Testmodul) mit Ablage in Paperless
+Elektronische Unterschrift für Havora Workspace auf Basis von
+[Documenso](https://github.com/documenso/documenso) (Community Edition,
+AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
+**Testmodul, nur havora-testing** (ADR 0044 in freehold-docs).
+
+- Vertrag als PDF-Vorlage mit Platzhaltern (`{{text, r1, readOnly=true, label=Kunde}}`),
+  je Kunde vorausfüllen und per Mail unterschreiben lassen (einfache
+  elektronische Signatur, Siegel, Zeitstempel). Gestaltungsleitfaden und
+  Grenzen (Schriftform, QES): freehold-docs `kunden/vertraege-gestalten.md`,
+  `kunden/qes-ueber-vda.md`. Keine Rechtsberatung.
+- Signierseiten öffentlich, Verwaltung, Anmeldung (nur SSO) und API nur intern
+  (exposure `sign.signing`).
+- Die Brücke legt jeden fertigen Vertrag in Paperless ab: Korrespondent aus der
+  `externalId` (`havora:kunde=<Kunde>:vertrag=<Nummer>`), Felder Signaturstatus,
+  Unterzeichnet am, Unterzeichner, Signatur-Vorgang, Vertragsnummer; das
+  Prüfprotokoll als eigenes, verknüpftes Dokument; neue Version eines Entwurfs
+  mit gleicher Vertragsnummer.
+- Sichtprüfung: Text der Vorlage unter einem Feld (umbrochener Platzhalter)
+  meldet die Brücke als Notiz, Tag `sichtpruefung-warnung` und in
+  `havora status`. Vorab für einen Vorgang oder eine Vorlage:
+  `runuser -u hv-sign -- /usr/share/havora/modules/sign/bin/bridge check <envelope-id>`.
+
+## Einschalten (Testserver)
+
+1. AD-Gruppe anlegen: `samba-tool group add havora-sign-users` und sich eintragen.
+2. `havora module enable sign` (braucht dms).
+3. `https://sign.<domain>` intern öffnen, mit „Havora-Anmeldung“ anmelden. Nach
+   spätestens 15 min ist das Konto Mitglied der Organisation; Verträge **im Team
+   „Verträge“** anlegen (nur dessen Vorgänge lösen die Ablage aus).
+
+## Aufbau
+
+| Teil | Wo |
+|---|---|
+| Documenso (Container `havora-sign-documenso`, 127.0.0.1:8236) | `module/quadlet`, `module/templates/documenso.env.j2` |
+| Einrichtung (root, alle 15 min): Siegel, Organisation, Team, API-Token, Webhook, Paperless-Felder | `module/bin/setup`, `module/lib/*_setup.*` |
+| Brücke (hv-sign, 127.0.0.1:8237) und Abgleich (stündlich) | `module/bin/bridge`, `module/lib/sign_bridge.py` |
+| Status | `module/bin/status` |
+
+Tests: `sh tests/run-in-container.sh` (nur auf pvebuild bzw. in der CI).

@@ -1,0 +1,114 @@
+#!/usr/bin/python3 -I
+"""Dienste „Elektronische Unterschrift“ für havora status (status_checks).
+
+Zeilen im Format des Checkmk-Local-Checks ohne Präfix:
+<zustand> "<name>" <metriken> <text>. Nur lesend.
+
+1. Elektronische Unterschrift: Container aktiv, /api/health über
+   127.0.0.1:8236 (Datenbank, Zertifikat), Siegel gültig und nicht kurz vor
+   Ablauf, Einrichtung ohne Fehler.
+2. Unterschrift Ablage: Brücke aktiv (/healthz), Warteschlange,
+   gescheiterte Ablagen, hängendes Versiegeln, Warnungen der Sichtprüfung.
+
+Umgebung für Tests: HAVORA_SIGN_URL, HAVORA_SIGN_BRIDGE_URL,
+HAVORA_SIGN_STATE (Zustand von bin/setup), HAVORA_SIGN_UNIT_STATE.
+"""
+import datetime
+import json
+import os
+import subprocess
+import urllib.error
+import urllib.request
+
+OK, WARN, CRIT = 0, 1, 2
+URL = os.environ.get("HAVORA_SIGN_URL") or "http://127.0.0.1:8236"
+BRIDGE = os.environ.get("HAVORA_SIGN_BRIDGE_URL") or "http://127.0.0.1:8237"
+STATE = os.environ.get("HAVORA_SIGN_STATE") or "/var/lib/havora-sign"
+UNIT, USER = "havora-sign-documenso.service", "hv-sign"
+TEST = "Testmodul"
+
+
+def line(state, name, text):
+    print(f'{state} "{name}" - {" ".join(str(text).split())}')
+
+
+def unit_state():
+    forced = os.environ.get("HAVORA_SIGN_UNIT_STATE")
+    if forced:
+        return forced
+    try:
+        done = subprocess.run(["systemctl", "--user", "-M", f"{USER}@", "show", "-P", "ActiveState", UNIT],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"unbekannt ({e})"
+    return done.stdout.strip() or "unbekannt"
+
+
+def get_json(url):
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {}
+    except (OSError, ValueError) as e:
+        return None, {"error": str(e)}
+
+
+def setup_state():
+    try:
+        with open(os.path.join(STATE, "setup.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def documenso():
+    name = "Elektronische Unterschrift"
+    state = unit_state()
+    if state != "active":
+        return line(CRIT, name, f"Container nicht aktiv ({state}); {TEST}")
+    code, health = get_json(URL + "/api/health")
+    if code != 200 or health.get("status") not in ("ok", "warning"):
+        return line(CRIT, name, f"/api/health: HTTP {code} {health.get('status') or health.get('error') or ''}")
+    setup = setup_state()
+    if setup is None:
+        return line(WARN, name, f"läuft, Einrichtung noch nicht gelaufen (havora-sign-setup); {TEST}")
+    seal = setup.get("seal") or {}
+    if seal.get("error") or not seal.get("not_after"):
+        return line(CRIT, name, f"Siegel nicht lesbar: {seal.get('error') or 'fehlt'}")
+    left = (datetime.datetime.fromisoformat(seal["not_after"]) - datetime.datetime.now(datetime.timezone.utc)).days
+    if left < 14:
+        return line(CRIT if left < 3 else WARN, name, f"Siegel läuft in {left} Tagen ab ({seal.get('subject')})")
+    if setup.get("errors"):
+        return line(WARN, name, "Einrichtung: " + "; ".join(setup["errors"])[:300])
+    if health.get("status") == "warning":
+        return line(WARN, name, f"läuft mit Warnung ({json.dumps(health.get('checks'))[:200]})")
+    line(OK, name, f"läuft, Siegel „{seal.get('subject')}“ bis {seal['not_after'][:10]} ({seal.get('mode')}); "
+         f"{TEST} (nur havora-testing)")
+
+
+def bridge():
+    name = "Unterschrift Ablage"
+    code, s = get_json(BRIDGE + "/healthz")
+    if code != 200:
+        return line(CRIT, name, f"Brücke nicht erreichbar ({s.get('error') or code})")
+    stuck = (s.get("reconcile") or {}).get("stuck") or []
+    if s.get("failed"):
+        return line(CRIT, name, f"{s['failed']} Ablage(n) nach 24 h gescheitert: "
+                    + "; ".join(s.get("failed_errors") or [])[:250])
+    if stuck:
+        return line(WARN, name, f"{len(stuck)} Vorgang/Vorgänge unterschrieben, aber seit über 2 h nicht "
+                    "versiegelt (Zeitstempeldienst erreichbar?)")
+    if s.get("visual_warnings"):
+        return line(WARN, name, f"{s['visual_warnings']} Vertrag/Verträge mit Warnung der Sichtprüfung "
+                    "(Tag sichtpruefung-warnung in Paperless)")
+    last = (s.get("reconcile") or {}).get("time") or "noch nie"
+    line(OK, name, f"{s.get('done', 0)} Ereignisse verarbeitet, {s.get('pending', 0)} offen; Abgleich {last}")
+
+
+if __name__ == "__main__":
+    documenso()
+    bridge()
