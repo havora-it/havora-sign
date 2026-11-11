@@ -220,7 +220,10 @@ def podman_exec(user, container, args, data, workdir=None):
 
 def documenso(conf, bridge):
     if not unit_active(USER, f"{CONTAINER}.service"):
-        raise NotReady("Documenso läuft noch nicht")
+        # Erster Lauf: Die Unit startet erst mit seal/seal.env
+        # (ConditionPathExists), apply hat sie davor übersprungen
+        start_documenso()
+        raise NotReady("Documenso läuft noch nicht (Start angestoßen)")
     with open(os.path.join(LIB, "documenso_setup.mjs"), encoding="utf-8") as f:
         code = f.read()
     token = bridge["documenso_token"]
@@ -248,11 +251,12 @@ def paperless(conf, bridge):
                        {"code": code, "spec": spec}, workdir="/usr/src/paperless/src")
 
 
-def restart_documenso():
+def start_documenso(restart=False):
+    """Documenso (neu) starten, ohne auf healthy zu warten (Notify=healthy)."""
     if os.environ.get("HAVORA_SIGN_EXEC"):
         return
-    subprocess.run(["systemctl", "--user", "-M", f"{USER}@", "try-restart", f"{CONTAINER}.service"],
-                   capture_output=True, timeout=300)
+    subprocess.run(["systemctl", "--user", "-M", f"{USER}@", "restart" if restart else "start", "--no-block",
+                    f"{CONTAINER}.service"], capture_output=True, timeout=300)
 
 
 def main():
@@ -276,7 +280,7 @@ def main():
         owner(os.path.join(seal_dir, name), USER, 0o600)
     state["seal"] = dict(seal_info(seal_dir), mode=seal["mode"])
     if new_seal:
-        restart_documenso()
+        start_documenso(restart=True)
     code = 0
     for name, step in (("documenso", documenso), ("paperless", paperless)):
         try:
