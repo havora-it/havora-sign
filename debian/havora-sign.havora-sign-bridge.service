@@ -1,6 +1,6 @@
 [Unit]
 Description=Havora Workspace: Brücke elektronische Unterschrift → Dokumentenarchiv
-After=havora-unlock.service network-online.target
+After=havora-unlock.service havora-data-unlocked.target network-online.target
 # Nur mit entsperrten Daten und gerenderten Einstellungen (havora apply)
 ConditionPathIsMountPoint=/srv/hv/sign
 ConditionPathExists=/srv/hv/sign/bridge.json
@@ -29,4 +29,4 @@ MemoryHigh=192M
 MemoryMax=256M
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=havora-data-unlocked.target
