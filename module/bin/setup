@@ -3,7 +3,7 @@
 
 1. Siegel: PKCS#12 und Passwort unter <home>/seal (cert.p12, seal.env).
    mode pki: eigene Siegel-CA des Servers (Schlüssel 0600 unter
-   <home>/seal/ca) und ein Siegel-Zertifikat (EKU Document Signing,
+   <home>/seal-ca, root, nicht im Container) und ein Siegel-Zertifikat (EKU Document Signing,
    825 Tage), 60 Tage vor Ablauf erneuert. Übergang, bis havora-pki einen
    Aussteller für Siegel anbietet (Folgeauftrag). mode file: PKCS#12 und
    Passwort aus den Dateien der Antwortdatei übernehmen.
@@ -109,7 +109,9 @@ def _p12_cert(p12, passphrase):
 
 def seal_pki(seal_dir, subject, now):
     """Eigene Siegel-CA und Siegel; True, wenn ein neues Siegel entstand."""
-    ca_dir = os.path.join(seal_dir, "ca")
+    # CA außerhalb von seal/ (das ist in den Container eingebunden): Der
+    # Container darf den CA-Schlüssel nicht lesen; root besitzt sie
+    ca_dir = os.path.join(os.path.dirname(seal_dir), "seal-ca")
     os.makedirs(ca_dir, mode=0o700, exist_ok=True)
     os.chmod(ca_dir, 0o700)
     ca_key, ca_crt = os.path.join(ca_dir, "ca.key"), os.path.join(ca_dir, "ca.crt")
