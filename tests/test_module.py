@@ -161,6 +161,9 @@ def test_caddy_public_paths_and_blocked():
     # Verwaltung, Anmeldung und API v2 nie öffentlich
     for p in ("/api/v2/*", "/api/auth/*", "/admin/*", "/t/*", "/o/*", "/settings/*", "/signin"):
         assert p not in public
+    # 404 als eigener handle-Block vor allen anderen (handle vor respond)
+    assert text.index("handle @sign_off {") < text.index("handle @sign_public {") < text.index("handle {")
+    assert "respond @sign_off" not in text
     rest = text.split("handle {", 1)[1]
     assert rest.strip().startswith("import havora-only-internal")
     assert text.count("header_up X-Forwarded-For {remote_host}") == 2
@@ -472,3 +475,9 @@ def test_paperless_wait_task_formats(monkeypatch, task, want):
     pl = sign_bridge.Paperless({"paperless_url": "https://dms.example.org", "paperless_token": "t"})
     monkeypatch.setattr(pl, "call", lambda *a, **k: {"results": [task]})
     assert pl.wait("abc", timeout=5) == want
+
+
+def test_quadlet_dns_via_host_unbound():
+    """DNS über unbound des Hosts (169.254.1.3), nicht Podmans Vorgabe 8.8.8.8."""
+    text = (MODULE / "quadlet/havora-sign-documenso.container").read_text()
+    assert "\nDNS=169.254.1.3\n" in text and "--map-host-loopback,169.254.1.3" in text
