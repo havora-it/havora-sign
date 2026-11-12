@@ -3,7 +3,7 @@
 # Documenso: nach ADR 0024 kein Spiegel in registry.havora-it.de, sondern
 # direkt vom Hersteller, festgenagelt per Digest des Manifest-Index (v2.21.1,
 # amd64 + arm64). Ohne cosign-Signatur: policy.json von havora-host nimmt
-# genau dieses Repository an (havora-core >= 0.131.0). Kein AutoUpdate (geht
+# genau dieses Repository an (havora-core >= 0.133.0). Kein AutoUpdate (geht
 # nur mit Tag): eine neue Version kommt als neues Paket mit neuem Digest. Beim Start wendet der Container die Migrationen auf
 # die Datenbank sign im gemeinsamen PostgreSQL an (havora-postgres, über
 # 169.254.1.3) und lauscht dann auf Port 3000, auf dem Host nur
