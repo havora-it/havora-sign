@@ -459,3 +459,16 @@ def test_requires_cpu_x86_64_v3():
     req = META["requires_cpu"]
     assert req["x86_64"] == "x86-64-v3" and "aarch64" not in req
     assert set(req["reason"]) == {"de", "en"}
+
+
+@pytest.mark.parametrize("task, want", [
+    ({"status": "SUCCESS", "related_document": "7"}, 7),
+    ({"status": "success", "related_document_ids": [8], "result_data": {"document_id": 8}}, 8),
+    ({"status": "success", "result_data": {"document_id": 9}}, 9),
+    ({"status": "FAILURE", "result": "Not consuming x: It is a duplicate of y (#5)."}, 5),
+])
+def test_paperless_wait_task_formats(monkeypatch, task, want):
+    """Task-API von Paperless 2 (SUCCESS, related_document) und 3 (success, result_data)."""
+    pl = sign_bridge.Paperless({"paperless_url": "https://dms.example.org", "paperless_token": "t"})
+    monkeypatch.setattr(pl, "call", lambda *a, **k: {"results": [task]})
+    assert pl.wait("abc", timeout=5) == want

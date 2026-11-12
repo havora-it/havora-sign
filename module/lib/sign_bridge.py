@@ -274,14 +274,24 @@ class Paperless:
             res = res.get("results", []) if isinstance(res, dict) else res
             if res:
                 t = res[0]
-                if t.get("status") == "SUCCESS" and t.get("related_document"):
-                    return int(t["related_document"])
-                if t.get("status") == "FAILURE":
+                # Paperless 2: status SUCCESS, related_document, result (Text);
+                # Paperless 3: status success, related_document_ids,
+                # result_data {"document_id": …}
+                status = (t.get("status") or "").upper()
+                data = t.get("result_data") if isinstance(t.get("result_data"), dict) else {}
+                doc = (t.get("related_document") or (t.get("related_document_ids") or [None])[0]
+                       or data.get("document_id"))
+                if status == "SUCCESS" and doc:
+                    return int(doc)
+                if status == "FAILURE":
+                    text = t.get("result") or data.get("error") or json.dumps(data, ensure_ascii=False)
                     # Gleiche Datei schon abgelegt (Prüfsumme): vorhandenes nehmen
-                    m = re.search(r"duplicate of .*?#(\d+)", t.get("result") or "", re.I)
+                    m = re.search(r"duplicate of .*?#(\d+)", text or "", re.I)
                     if m:
                         return int(m.group(1))
-                    raise BridgeError(f"Paperless: Verarbeitung gescheitert: {(t.get('result') or '')[:200]}")
+                    if data.get("duplicate_of"):
+                        return int(data["duplicate_of"])
+                    raise BridgeError(f"Paperless: Verarbeitung gescheitert: {(text or '')[:200]}")
             time.sleep(3)
         raise BridgeError("Paperless: Verarbeitung dauert zu lange (Task offen)")
 
