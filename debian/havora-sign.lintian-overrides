@@ -1,2 +1,4 @@
 # Kanal-Markierung für freehold-ci publish (nur havora-testing)
 havora-sign: unknown-field Havora-Channel
+# Brücke startet mit den entsperrten Daten (havora-host, Modulvertrag)
+havora-sign: systemd-service-file-refers-to-unusual-wantedby-target havora-data-unlocked.target [usr/lib/systemd/system/havora-sign-bridge.service]

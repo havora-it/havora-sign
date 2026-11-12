@@ -452,3 +452,10 @@ def test_texts_have_de_and_en():
     texts += [t[k] for t in META["portal"] for k in ("title", "description")]
     for text in texts:
         assert set(text) == {"de", "en"} and all(isinstance(v, str) for v in text.values()), text
+
+
+def test_requires_cpu_x86_64_v3():
+    """Hardware älter als Haswell/Zen nicht unterstützt (Entscheidung 2026-11-12)."""
+    req = META["requires_cpu"]
+    assert req["x86_64"] == "x86-64-v3" and "aarch64" not in req
+    assert set(req["reason"]) == {"de", "en"}
