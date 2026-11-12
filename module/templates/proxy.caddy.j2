@@ -11,8 +11,12 @@
 	import havora-{{ visibility('sign') }}
 	# Nie erreichbar: alte API, interne Jobs, Weiterleitung zu PostHog,
 	# CSC (EE) und KI
+	# (handle statt respond: Caddy wertet handle vor respond aus, sonst griffe
+	# der Block für alles Übrige zuerst und antwortete intern 200, außen 403)
 	@sign_off path /api/v1 /api/v1/* /api/jobs /api/jobs/* /ingest /ingest/* /api/csc /api/csc/* /api/ai /api/ai/*
-	respond @sign_off 404
+	handle @sign_off {
+		respond 404
+	}
 	# Öffentlich: Signierseite und was sie lädt (tRPC und Dateien mit dem
 	# Token des Unterzeichners, statische Dateien, Branding, Sprache)
 	@sign_public path /sign/* /d/* /embed/* /report/* /articles/* /api/trpc/* /api/files/* /api/branding/* /api/avatar/* /api/locale /api/theme /__manifest /assets/* /static/* /fonts/* /favicon* /apple-touch-icon.png /android-chrome-* /site.webmanifest /robots.txt /opengraph-image.jpg
