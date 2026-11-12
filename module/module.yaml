@@ -57,7 +57,7 @@ oidc_clients:
     token_endpoint_auth_method: client_secret_basic
     # Documenso liest email, name und email_verified nur aus dem ID-Token
     # und lehnt ohne email_verified=true ab (havora-core >= 0.133.0,
-    # havora-identity >= 0.50.0)
+    # havora-identity >= 0.52.0)
     id_token_claims: [email, email_verified, name]
     allowed_groups: "config.sign.access.user_groups"
 databases: [sign]
