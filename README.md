@@ -17,7 +17,7 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
   `x86-64-v3` oder `host` wählen, nicht `kvm64` bzw. `x86-64-v2-AES`.
   **Hardware älter als Intel Haswell bzw. AMD Zen wird für havora-sign nicht
   unterstützt** (Entscheidung 2026-11-12): `requires_cpu: {x86_64: x86-64-v3}`
-  in `module.yaml` (havora-core ≥ 0.133.0) lässt `havora module enable sign`,
+  in `module.yaml` (havora-core ≥ 0.136.0) lässt `havora module enable sign`,
   `validate` und `apply` ohne diese CPU mit einem FEHLER abbrechen; in einer VM
   nennt die Meldung den CPU-Typ der VM. arm64 (aarch64) ist nicht betroffen.
 - Signierseiten öffentlich, Verwaltung, Anmeldung (nur SSO) und API nur intern

@@ -42,7 +42,7 @@ requires: [host, identity, proxy, db, dms]
 # Documenso (amd64) ist für x86-64-v3 gebaut: Skia und sharp enden auf
 # älteren CPUs mit invalid opcode (VM-E2E 2026-11-12). Hardware älter als
 # Haswell/Zen wird nicht unterstützt (Entscheidung Thorsten 2026-11-12);
-# havora-core >= 0.133.0 weist enable, validate und apply dann ab
+# havora-core >= 0.136.0 weist enable, validate und apply dann ab
 requires_cpu:
   x86_64: x86-64-v3
   reason:
@@ -56,7 +56,7 @@ oidc_clients:
     scopes: [openid, profile, email]
     token_endpoint_auth_method: client_secret_basic
     # Documenso liest email, name und email_verified nur aus dem ID-Token
-    # und lehnt ohne email_verified=true ab (havora-core >= 0.133.0,
+    # und lehnt ohne email_verified=true ab (havora-core >= 0.136.0,
     # havora-identity >= 0.52.0)
     id_token_claims: [email, email_verified, name]
     allowed_groups: "config.sign.access.user_groups"

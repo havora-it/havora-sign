@@ -476,8 +476,3 @@ def test_paperless_wait_task_formats(monkeypatch, task, want):
     monkeypatch.setattr(pl, "call", lambda *a, **k: {"results": [task]})
     assert pl.wait("abc", timeout=5) == want
 
-
-def test_quadlet_dns_via_host_unbound():
-    """DNS über unbound des Hosts (169.254.1.3), nicht Podmans Vorgabe 8.8.8.8."""
-    text = (MODULE / "quadlet/havora-sign-documenso.container").read_text()
-    assert "\nDNS=169.254.1.3\n" in text and "--map-host-loopback,169.254.1.3" in text

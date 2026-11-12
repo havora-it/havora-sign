@@ -12,11 +12,11 @@ Rules-Requires-Root: no
 Package: havora-sign
 Architecture: all
 # id_token_claims (Documenso liest Name und Mail aus dem ID-Token) und
-# Policy-Ausnahme für das Documenso-Image ab havora-core 0.133.0,
+# Policy-Ausnahme für das Documenso-Image ab havora-core 0.136.0,
 # Claims in Authelia ab havora-identity 0.52.0; Ablage in Paperless
 # (havora-dms, Container havora-dms-paperless); pdftotext für die
 # Sichtprüfung, openssl für das Siegel
-Depends: havora-core (>= 0.133.0), havora-identity (>= 0.52.0), havora-host (>= 0.133.0),
+Depends: havora-core (>= 0.136.0), havora-identity (>= 0.52.0), havora-host (>= 0.136.0),
  havora-postgres (>= 0.4.0), havora-dms (>= 0.7.0), openssl, podman, poppler-utils, python3,
  ${misc:Depends}
 # Nur havora-testing: freehold-ci publish (check.sh) veröffentlicht ein
