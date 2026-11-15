@@ -1,3 +1,14 @@
+havora-sign (0.1.2) unstable; urgency=medium
+
+  * Brücke: Platzhalter {{…}} der Vorlage aus dem Volltext in Paperless
+    (content) entfernen. Documenso deckt sie im PDF nur weiß ab, der
+    Text blieb im Textlayer und die Suche fand ihn (VM-E2E Lauf 6). Das
+    signierte PDF bleibt unverändert (Siegel).
+  * README: ausgehende Verbindungen von Documenso (TSA, OCSP und
+    Aussteller-Zertifikate für LTV, Port 80 über CDN-Adressen).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 16 Nov 2026 12:00:00 +0100
+
 havora-sign (0.1.1) unstable; urgency=medium
 
   * SSO: NEXT_PRIVATE_OIDC_PROMPT=consent. Mit bestehender Anmeldung

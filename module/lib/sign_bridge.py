@@ -56,6 +56,9 @@ EVENTS = set(STATUS_OF) | set(ARCHIVE_EVENTS)
 ROLE = {"SIGNER": "unterschreibt", "APPROVER": "genehmigt", "VIEWER": "liest", "CC": "Kopie",
         "ASSISTANT": "assistiert"}
 STRING_MAX = 128
+# Platzhalter der Vorlage ({{signature, r1}} …, auch über Zeilen umbrochen).
+# Documenso deckt sie im PDF nur weiß ab; der Text bleibt im Textlayer.
+PLACEHOLDER = re.compile(r"[ \t]*\{\{[^{}]{0,400}?\}\}")
 
 
 class BridgeError(Exception):
@@ -307,6 +310,14 @@ class Paperless:
     def note(self, doc_id, text):
         self.call("POST", f"/documents/{doc_id}/notes/", {"note": text})
 
+    def strip_placeholders(self, doc_id):
+        """Platzhalter aus dem Volltext (content) entfernen; das PDF bleibt unverändert (Siegel)."""
+        content = self.call("GET", f"/documents/{doc_id}/").get("content") or ""
+        clean, n = strip_placeholders(content)
+        if n:
+            self.call("PATCH", f"/documents/{doc_id}/", {"content": clean})
+        return n
+
     def new_version(self, doc_id, content, filename):
         """Neue Dateiversion eines Dokuments (Paperless 3, Entscheidung E7); None, wenn nicht möglich."""
         body, ctype = multipart([], [("document", filename, content)])
@@ -381,6 +392,11 @@ def pdf_words(pdf):
                           "y1": float(y1) / h * 100, "text": text})
         pages.append(words)
     return pages
+
+
+def strip_placeholders(text):
+    """Text ohne {{ … }}: (Text, Anzahl entfernter Platzhalter)."""
+    return PLACEHOLDER.subn("", text)
 
 
 def mark_placeholders(words):
@@ -502,9 +518,15 @@ class Bridge:
                 main_id = self.pl.new_version(draft, signed[0], fname)
             if main_id is None:
                 main_id = self.pl.upload(signed[0], fname, title, correspondent, doc_type, tags)
-            for extra, item in zip(signed[1:], items[1:]):
-                self.pl.upload(extra, safe_name(item.get("title") or "anlage") + ".pdf",
-                               f"{title} – {item.get('title') or 'Anlage'}", correspondent, doc_type, tags)
+            extra_ids = [self.pl.upload(extra, safe_name(item.get("title") or "anlage") + ".pdf",
+                                        f"{title} – {item.get('title') or 'Anlage'}", correspondent, doc_type, tags)
+                         for extra, item in zip(signed[1:], items[1:])]
+        else:
+            extra_ids = []
+        # Volltext ohne Platzhalter (Suche in Paperless), vor Feldern und Notiz:
+        # bei Wiederholung nach einem Fehler idempotent
+        for doc_id in [main_id] + extra_ids:
+            self.pl.strip_placeholders(doc_id)
         audit_id = self.pl.upload(audit, safe_name(title) + "-pruefprotokoll.pdf", f"Prüfprotokoll – {title}",
                                   correspondent, audit_type, [t for t in tags if t])
         values = {"Signaturstatus": "unterzeichnet", "Signatur-Vorgang": envelope_id,
