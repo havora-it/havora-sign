@@ -110,7 +110,8 @@ const users = await prisma.user.findMany({ where: { disabled: false, NOT: { id: 
 const members = new Set((await prisma.organisationMember.findMany({ where: { organisationId: org.id },
   select: { userId: true } })).map(m => m.userId));
 for (const user of users) {
-  if (user.email.startsWith('deleted-account@') || user.email.startsWith('legacy-')) continue;
+  // Interne Konten von Documenso (gelöschte Konten, Dienstkonto, Altlasten)
+  if (['deleted-account@', 'serviceaccount@', 'legacy-'].some(p => user.email.startsWith(p))) continue;
   if (!members.has(user.id)) {
     await addUserToOrganisation({ userId: user.id, organisationId: org.id, organisationGroups: org.groups,
       organisationMemberRole: 'MEMBER', bypassEmail: true });
