@@ -352,6 +352,9 @@ class FakePaperless:
         self.stripped = getattr(self, "stripped", []) + [doc_id]
         return 0
 
+    def with_placeholders(self):
+        return [{"id": 7}]
+
 
 def bridge_conf(tmp_path):
     return {"document_type": "Vertrag", "audit_document_type": "Prüfprotokoll", "timezone": "Europe/Berlin",
@@ -382,8 +385,20 @@ def test_strip_placeholders_text():
             "readOnly=false}} Ende\nUnterschrift Kunde: {{signature, r1}}\nPreis {Netto} bleibt")
     clean, n = sign_bridge.strip_placeholders(text)
     assert n == 3 and "{{" not in clean and "}}" not in clean
-    assert clean == "Kunde:\n§ 3 Paket. Gewählt: Ende\nUnterschrift Kunde:\nPreis {Netto} bleibt"
+    assert clean == "Kunde:\n§ 3 Paket. Gewählt:\nEnde\nUnterschrift Kunde:\nPreis {Netto} bleibt"
     assert sign_bridge.strip_placeholders(clean) == (clean, 0)
+
+
+def test_strip_placeholders_keeps_interleaved_values():
+    # Text aus dem signierten PDF (VM-E2E Lauf 7): Feldwerte zwischen den
+    # Teilen der Platzhalter, Platzhalter ineinander verschoben
+    text = ("Name Kunde: {{name,\n\n\n\n\nPaul Partner\nUnterschrift Anbieter: {{signature,\n\n\n\n\nPaul r2}}\n"
+            "Name Anbieter: {{name, r1}} Anna r2}}\nOrt, Datum: {{date, r1}} 15.11.2026\nGilt a=b weiter")
+    clean, n = sign_bridge.strip_placeholders(text)
+    assert n == 4 and "{{" not in clean and "}}" not in clean and "r2" not in clean and "r1" not in clean
+    for word in ("Paul Partner", "Unterschrift Anbieter:", "Name Anbieter:", "Anna", "15.11.2026", "Gilt a=b weiter"):
+        assert word in clean, (word, clean)
+    assert "Ort, Datum: 15.11.2026" in clean
 
 
 def test_paperless_strip_placeholders_patches_content(monkeypatch):
@@ -438,6 +453,8 @@ def test_reconcile_enqueues_missing(tmp_path):
         found, stuck = b.reconcile()
     assert found == 1 and stuck == [] and len(pl.uploads) == 2
     assert q.summary()["done"] == 1
+    # Volltext-Bereinigung auch für früher abgelegte Verträge
+    assert pl.stripped[-1] == 7
 
 
 # --- Einrichtung (Siegel, Aufrufe) und Status --------------------------------------

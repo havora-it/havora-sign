@@ -57,8 +57,11 @@ ROLE = {"SIGNER": "unterschreibt", "APPROVER": "genehmigt", "VIEWER": "liest", "
         "ASSISTANT": "assistiert"}
 STRING_MAX = 128
 # Platzhalter der Vorlage ({{signature, r1}} …, auch über Zeilen umbrochen).
-# Documenso deckt sie im PDF nur weiß ab; der Text bleibt im Textlayer.
-PLACEHOLDER = re.compile(r"[ \t]*\{\{[^{}]{0,400}?\}\}")
+# Documenso deckt sie im PDF nur weiß ab; der Text bleibt im Textlayer. Im
+# extrahierten Text des signierten PDF liegen die Feldwerte (Name, Datum)
+# oft zwischen den Teilen eines Platzhalters: daher Wort für Wort.
+PLACEHOLDER_ITEM = re.compile(r"^(r\d+|[A-Za-z][\w-]*=\S*?),?$")
+PLACEHOLDER_SPAN = 80  # Wörter, nach denen ein offener Platzhalter als beendet gilt
 
 
 class BridgeError(Exception):
@@ -310,6 +313,12 @@ class Paperless:
     def note(self, doc_id, text):
         self.call("POST", f"/documents/{doc_id}/notes/", {"note": text})
 
+    def with_placeholders(self):
+        """Dokumente mit Feld Signatur-Vorgang, deren Volltext noch {{ enthält."""
+        query = json.dumps(["Signatur-Vorgang", "exists", True])
+        return self.call("GET", "/documents/", custom_field_query=query, content__icontains="{{",
+                         page_size=100, fields="id").get("results") or []
+
     def strip_placeholders(self, doc_id):
         """Platzhalter aus dem Volltext (content) entfernen; das PDF bleibt unverändert (Siegel)."""
         content = self.call("GET", f"/documents/{doc_id}/").get("content") or ""
@@ -395,8 +404,42 @@ def pdf_words(pdf):
 
 
 def strip_placeholders(text):
-    """Text ohne {{ … }}: (Text, Anzahl entfernter Platzhalter)."""
-    return PLACEHOLDER.subn("", text)
+    """Text ohne {{ … }}: (Text, Anzahl entfernter Platzhalter).
+
+    Entfernt werden Wörter mit {{ bzw. }} und dazwischen nur die Bestandteile
+    der Platzhalter-Syntax (r1, key=value); andere Wörter dazwischen sind
+    Feldwerte aus dem signierten PDF und bleiben stehen.
+    """
+    out, pos, depth, since, count = [], 0, 0, 0, 0
+    for m in re.finditer(r"\S+", text):
+        gap, tok = text[pos:m.start()], m.group()
+        pos = m.end()
+        keep = tok
+        if "{{" in tok or "}}" in tok:
+            count += tok.count("{{")
+            pre = tok.split("{{", 1)[0] if "{{" in tok else ""
+            post = tok.rsplit("}}", 1)[1] if "}}" in tok else ""
+            if "{{" in tok and "}}" in tok and tok.rfind("{{") > tok.rfind("}}"):
+                post = ""
+            depth = max(depth + tok.count("{{") - tok.count("}}"), 0)
+            keep = pre + post
+            since = 0
+        elif depth and PLACEHOLDER_ITEM.match(tok):
+            keep = ""
+        if depth:
+            since += 1
+            if since > PLACEHOLDER_SPAN:
+                depth = 0
+        if keep:
+            out.append(gap + keep)
+        else:
+            # Abstand vor dem entfernten Wort nur, wenn er einen Zeilenumbruch enthält
+            out.append(gap[gap.rfind("\n"):] if "\n" in gap else "")
+    out.append(text[pos:])
+    clean = "".join(out)
+    if count:
+        clean = re.sub(r"[ \t]+(?=\n)|(?<=\n)[ \t]+", "", clean)
+    return clean, count
 
 
 def mark_placeholders(words):
@@ -570,6 +613,10 @@ class Bridge:
                 self.queue.add(eid, "RECONCILE")
                 found += 1
         self.run_due()
+        # Volltext abgelegter Verträge ohne Platzhalter (auch aus havora-sign
+        # < 0.1.2 oder wenn Paperless den Text später neu gesetzt hat)
+        for d in self.pl.with_placeholders():
+            self.pl.strip_placeholders(d["id"])
         stuck = []
         now = datetime.datetime.now(datetime.timezone.utc)
         for env in self.doc.find("PENDING"):
