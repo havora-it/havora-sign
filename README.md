@@ -31,6 +31,17 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
   meldet die Brücke als Notiz, Tag `sichtpruefung-warnung` und in
   `havora status`. Vorab für einen Vorgang oder eine Vorlage:
   `runuser -u hv-sign -- /usr/share/havora/modules/sign/bin/bridge check <envelope-id>`.
+- Platzhalter im Text: Documenso deckt `{{…}}` beim Hochladen nur weiß ab, der
+  Text bleibt im Textlayer des PDF (Kopieren, `pdftotext`). Das signierte PDF
+  ändert die Brücke nicht (Siegel); sie entfernt die Platzhalter aber aus dem
+  Volltext in Paperless (`content`), damit die Suche sie nicht findet.
+- Ausgehend (Documenso, Port 80): Zeitstempel (`timestamp.digicert.com`) und
+  für die Langzeitprüfung (LTV) OCSP und Aussteller-Zertifikate der TSA
+  (`ocsp.digicert.com`, `cacerts.digicert.com`, ggf. `crl*.digicert.com`), über
+  wechselnde CDN-Adressen. Rootless-Container gehen über pasta mit den Sockets
+  des Hosts nach außen; die Host-Firewall schränkt das nicht ein. Wer ausgehend
+  filtert, muss diese Namen freigeben (bzw. die eigene TSA aus
+  `sign.timestamp_authority` und deren OCSP/AIA).
 
 ## Einschalten (Testserver)
 

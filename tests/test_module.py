@@ -348,6 +348,13 @@ class FakePaperless:
     def note(self, doc_id, text):
         self.notes.append((doc_id, text))
 
+    def strip_placeholders(self, doc_id):
+        self.stripped = getattr(self, "stripped", []) + [doc_id]
+        return 0
+
+    def with_placeholders(self):
+        return [{"id": 7}]
+
 
 def bridge_conf(tmp_path):
     return {"document_type": "Vertrag", "audit_document_type": "Prüfprotokoll", "timezone": "Europe/Berlin",
@@ -371,6 +378,51 @@ def test_archive_new_document_idempotent(tmp_path):
     # Zweiter Lauf (Webhook-Wiederholung, Abgleich): nichts Neues
     n = len(pl.uploads)
     assert b.archive("envelope_abc") == "schon abgelegt" and len(pl.uploads) == n
+
+
+def test_strip_placeholders_text():
+    text = ("Kunde: {{text, r1, readOnly=true, label=Kunde}}\n§ 3 Paket. Gewählt: {{text, r1, label=Paketwahl,\n"
+            "readOnly=false}} Ende\nUnterschrift Kunde: {{signature, r1}}\nPreis {Netto} bleibt")
+    clean, n = sign_bridge.strip_placeholders(text)
+    assert n == 3 and "{{" not in clean and "}}" not in clean
+    assert clean == "Kunde:\n§ 3 Paket. Gewählt:\nEnde\nUnterschrift Kunde:\nPreis {Netto} bleibt"
+    assert sign_bridge.strip_placeholders(clean) == (clean, 0)
+
+
+def test_strip_placeholders_keeps_interleaved_values():
+    # Text aus dem signierten PDF (VM-E2E Lauf 7): Feldwerte zwischen den
+    # Teilen der Platzhalter, Platzhalter ineinander verschoben
+    text = ("Name Kunde: {{name,\n\n\n\n\nPaul Partner\nUnterschrift Anbieter: {{signature,\n\n\n\n\nPaul r2}}\n"
+            "Name Anbieter: {{name, r1}} Anna r2}}\nOrt, Datum: {{date, r1}} 15.11.2026\nGilt a=b weiter")
+    clean, n = sign_bridge.strip_placeholders(text)
+    assert n == 4 and "{{" not in clean and "}}" not in clean and "r2" not in clean and "r1" not in clean
+    for word in ("Paul Partner", "Unterschrift Anbieter:", "Name Anbieter:", "Anna", "15.11.2026", "Gilt a=b weiter"):
+        assert word in clean, (word, clean)
+    assert "Ort, Datum: 15.11.2026" in clean
+
+
+def test_paperless_strip_placeholders_patches_content(monkeypatch):
+    calls = []
+
+    def fake_request(method, url, headers, data=None, timeout=60, raw=False):
+        calls.append((method, url, json.loads(data) if data else None))
+        return {"content": "Unterschrift: {{signature, r1}}"} if method == "GET" else {}
+
+    monkeypatch.setattr(sign_bridge, "request", fake_request)
+    pl = sign_bridge.Paperless({"paperless_url": "http://pl", "paperless_token": "t"})
+    assert pl.strip_placeholders(7) == 1
+    assert calls[-1] == ("PATCH", "http://pl/api/documents/7/", {"content": "Unterschrift:"})
+    calls.clear()
+    monkeypatch.setattr(sign_bridge, "request", lambda *a, **k: calls.append(a) or {"content": "sauber"})
+    assert pl.strip_placeholders(7) == 0 and len(calls) == 1
+
+
+def test_archive_strips_placeholders_from_fulltext(tmp_path):
+    pl = FakePaperless()
+    b = sign_bridge.Bridge(bridge_conf(tmp_path), sign_bridge.Queue(str(tmp_path / "s")), FakeDocumenso(), pl)
+    with redirect_stdout(io.StringIO()):
+        main = b.archive("envelope_abc")
+    assert pl.stripped == [main]
 
 
 def test_archive_as_new_version_of_draft(tmp_path):
@@ -401,6 +453,8 @@ def test_reconcile_enqueues_missing(tmp_path):
         found, stuck = b.reconcile()
     assert found == 1 and stuck == [] and len(pl.uploads) == 2
     assert q.summary()["done"] == 1
+    # Volltext-Bereinigung auch für früher abgelegte Verträge
+    assert pl.stripped[-1] == 7
 
 
 # --- Einrichtung (Siegel, Aufrufe) und Status --------------------------------------
