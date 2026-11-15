@@ -1,3 +1,17 @@
+havora-sign (0.1.3) unstable; urgency=medium
+
+  * Siegel (sign.seal.mode pki) von havora-pki issue-seal statt einer
+    eigenen Siegel-CA im Modul (ADR 0027 Abschnitt 10, Nachtrag
+    2026-11-16): ausgestellt von der Siegel-Zwischen-CA des Servers (nur
+    EKU Document Signing, von der Root signiert); seal.key, seal.crt und
+    chain.pem unter <home>/seal-pki (root, 0700, nicht im Container),
+    daraus das PKCS#12 mit Kette. Exit 3 von havora-pki (CA noch nicht
+    eingerichtet): Einrichtung endet mit 75 und versucht es später.
+    Die eigene Siegel-CA aus 0.1.x (<home>/seal-ca) wird entfernt.
+    Depends havora-pki (>= 0.10.0); requires pki.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 16 Nov 2026 12:00:00 +0100
+
 havora-sign (0.1.1) unstable; urgency=medium
 
   * SSO: NEXT_PRIVATE_OIDC_PROMPT=consent. Mit bestehender Anmeldung

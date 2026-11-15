@@ -49,4 +49,6 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
 | Brücke (hv-sign, 127.0.0.1:8237) und Abgleich (stündlich) | `module/bin/bridge`, `module/lib/sign_bridge.py` |
 | Status | `module/bin/status` |
 
+Siegel (`sign.seal.mode: pki`, Standard): `module/bin/setup` holt es mit `havora-pki issue-seal` (havora-pki ≥ 0.10.0) von der Siegel-Zwischen-CA des Servers (nur EKU Document Signing, von der Root signiert, ADR 0027 Abschnitt 10) nach `<home>/seal-pki` (root) und baut daraus das PKCS#12 mit Kette für Documenso. Solange havora-pki noch keine Siegel-Zwischen-CA hat (Exit 3), endet die Einrichtung mit 75 und versucht es beim nächsten Lauf. Eine eigene Siegel-CA aus 0.1.x (`<home>/seal-ca`) entfernt sie danach.
+
 Tests: `sh tests/run-in-container.sh` (nur auf pvebuild bzw. in der CI).

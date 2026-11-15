@@ -97,7 +97,7 @@ def test_schema_defaults_valid():
 def test_module_contract():
     assert META["name"] == "sign" and META["package"] == "havora-sign"
     assert META["tier"] == "optional" and META["user"] == "hv-sign"
-    assert {"db", "identity", "proxy", "dms"} <= set(META["requires"])
+    assert {"db", "identity", "proxy", "dms", "pki"} <= set(META["requires"])
     assert META["databases"] == ["sign"]
     assert "hostnames" not in META and "internal_hostnames" not in META
     (signing,) = META["exposure"]
@@ -417,10 +417,17 @@ def test_setup_seal_and_steps(tmp_path):
     log = tmp_path / "calls"
     fake.write_text(f"#!/bin/sh\necho \"$1\" >> {log}\ncat > /dev/null\necho '{{\"changed\": []}}'\n")
     fake.chmod(0o755)
+    # Eigene Siegel-CA aus 0.1.x: wird nach dem Siegel aus havora-pki entfernt
+    (home / "seal-ca").mkdir()
+    for name in ("ca.key", "ca.crt", "ca.srl"):
+        (home / "seal-ca" / name).write_text("alt")
     env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
-               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1")
+               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)))
     done = subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "pki-calls").read_text().split("\n")[0] == \
+        f"issue-seal --cn Muster GmbH Dokumentensiegel --out {home}/seal-pki"
+    assert not (home / "seal-ca").exists()
     assert (home / "seal/cert.p12").exists()
     assert (home / "seal/seal.env").read_text().startswith("NEXT_PRIVATE_SIGNING_PASSPHRASE=")
     state = json.loads((tmp_path / "st/setup.json").read_text())
@@ -433,10 +440,82 @@ def test_setup_seal_and_steps(tmp_path):
     text = subprocess.run(["openssl", "x509", "-noout", "-text"], input=cert, capture_output=True,
                           check=True).stdout.decode()
     assert "1.3.6.1.5.5.7.3.36" in text or "Document Signing" in text
+    # PKCS#12 mit Kette aus havora-pki (Siegel, Siegel-Zwischen-CA, Root)
+    passin = "pass:" + (home / "seal/seal.env").read_text().split("=", 1)[1].strip()
+    certs = subprocess.run(["openssl", "pkcs12", "-in", str(home / "seal/cert.p12"), "-nokeys", "-passin", passin],
+                           capture_output=True, check=True).stdout
+    assert certs.count(b"BEGIN CERTIFICATE") == 3
     # Zweiter Lauf: Siegel bleibt
     before = (home / "seal/cert.p12").read_bytes()
     subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, check=True)
     assert (home / "seal/cert.p12").read_bytes() == before
+    # Neues Siegel von havora-pki (z. B. nach renew-seal-ca): neues PKCS#12
+    (home / "seal-pki" / "seal.crt").unlink()
+    subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, check=True)
+    assert (home / "seal/cert.p12").read_bytes() != before
+
+
+def fake_pki(tmp_path):
+    """Ersatz für havora-pki issue-seal: Test-CA mit Siegel; Exit aus PKI_RC (3: CA nicht eingerichtet)."""
+    script = tmp_path / "fake-pki"
+    script.write_text(f"""#!{sys.executable}
+import json, os, subprocess, sys
+open({str(tmp_path / "pki-calls")!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")
+if os.environ.get("PKI_RC"):
+    print("CA noch nicht eingerichtet", file=sys.stderr)
+    sys.exit(int(os.environ["PKI_RC"]))
+cn, out = sys.argv[sys.argv.index("--cn") + 1], sys.argv[sys.argv.index("--out") + 1]
+os.makedirs(out, mode=0o700, exist_ok=True)
+crt = os.path.join(out, "seal.crt")
+changed = not os.path.exists(crt)
+if changed:
+    def ssl(*a):
+        subprocess.run(["openssl", *a], check=True, capture_output=True)
+    for name, ext in (("root", "basicConstraints=critical,CA:TRUE"),
+                      ("ca", "basicConstraints=critical,CA:TRUE,pathlen:0")):
+        if name == "root":
+            ssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout",
+                out + "/root.key", "-subj", "/CN=Root", "-days", "30", "-addext", ext, "-out", out + "/root.crt")
+        else:
+            ssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout",
+                out + "/ca.key", "-subj", "/CN=Siegel-CA", "-days", "30", "-CA", out + "/root.crt", "-CAkey",
+                out + "/root.key", "-addext", ext, "-addext", "extendedKeyUsage=1.3.6.1.5.5.7.3.36",
+                "-out", out + "/ca.crt")
+    ssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", out + "/seal.key", "-subj", "/O=Muster GmbH/CN=" + cn,
+        "-days", "30", "-CA", out + "/ca.crt", "-CAkey", out + "/ca.key", "-addext",
+        "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=1.3.6.1.5.5.7.3.36", "-out", crt)
+    with open(out + "/chain.pem", "wb") as f:
+        f.write(open(out + "/ca.crt", "rb").read() + open(out + "/root.crt", "rb").read())
+fp = subprocess.run(["openssl", "x509", "-noout", "-fingerprint", "-sha256", "-in", crt], capture_output=True,
+                    text=True, check=True).stdout.split("=", 1)[1].strip().replace(":", "").lower()
+print(json.dumps({{"changed": changed, "cn": cn, "not_after": "2028-01-01T00:00:00Z", "sha256": fp,
+                  "files": {{"key": out + "/seal.key", "cert": crt, "chain": out + "/chain.pem"}}}}))
+""")
+    script.chmod(0o755)
+    return script
+
+
+@pytest.mark.skipif(not shutil.which("openssl"), reason="openssl fehlt")
+def test_setup_seal_waits_for_pki(tmp_path):
+    """havora-pki ohne (Siegel-Zwischen-)CA, Exit 3: kein Siegel, Exit 75 (später erneut), Schritte laufen."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "bridge.json").write_text(json.dumps({"documenso_token": "api_x", "webhook_secret": "w",
+                                                  "paperless_token": "p" * 40}))
+    conf = json.loads(render(MODULE / "templates/setup.json.j2", config()))
+    conf["home"] = str(home)
+    (tmp_path / "setup.json").write_text(json.dumps(conf))
+    fake = tmp_path / "fake-exec"
+    fake.write_text("#!/bin/sh\ncat > /dev/null\necho '{\"changed\": []}'\n")
+    fake.chmod(0o755)
+    env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
+               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)),
+               PKI_RC="3")
+    done = subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, text=True)
+    assert done.returncode == 75, done.stdout + done.stderr
+    assert not (home / "seal/cert.p12").exists()
+    state = json.loads((tmp_path / "st/setup.json").read_text())
+    assert any("havora-pki" in e for e in state["errors"]) and "error" in state["seal"]
 
 
 def test_status_container_down(tmp_path):

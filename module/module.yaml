@@ -37,8 +37,8 @@ datasets:
   # Paperless (Archiv)
   - name: sign
 # identity: Authelia (SSO); proxy: sign.<domain>; db: PostgreSQL; dms:
-# Ablage in Paperless (Brücke)
-requires: [host, identity, proxy, db, dms]
+# Ablage in Paperless (Brücke); pki: Siegel (havora-pki issue-seal, Basismodul)
+requires: [host, identity, proxy, db, dms, pki]
 # Documenso (amd64) ist für x86-64-v3 gebaut: Skia und sharp enden auf
 # älteren CPUs mit invalid opcode (VM-E2E 2026-11-12). Hardware älter als
 # Haswell/Zen wird nicht unterstützt (Entscheidung Thorsten 2026-11-12);

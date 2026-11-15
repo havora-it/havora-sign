@@ -17,7 +17,7 @@ Architecture: all
 # (havora-dms, Container havora-dms-paperless); pdftotext für die
 # Sichtprüfung, openssl für das Siegel
 Depends: havora-core (>= 0.136.0), havora-identity (>= 0.52.0), havora-host (>= 0.136.0),
- havora-postgres (>= 0.4.0), havora-dms (>= 0.7.0), openssl, podman, poppler-utils, python3,
+ havora-postgres (>= 0.4.0), havora-dms (>= 0.7.0), havora-pki (>= 0.10.0), openssl, podman, poppler-utils, python3,
  ${misc:Depends}
 # Nur havora-testing: freehold-ci publish (check.sh) veröffentlicht ein
 # Paket mit diesem Feld in kein anderes Repository; eine spätere Freigabe
