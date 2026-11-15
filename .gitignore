@@ -1,0 +1,6 @@
+/debian/.debhelper/
+/debian/havora-sign/
+/debian/files
+/debian/*.substvars
+/debian/*.debhelper.log
+__pycache__/

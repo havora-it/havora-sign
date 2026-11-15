@@ -1,0 +1,181 @@
+# Elektronische Unterschrift (Paket havora-sign) auf Basis von Documenso
+# (github.com/documenso/documenso, AGPL-3.0, Community Edition; ADR 0044):
+# Vertrag als PDF-Vorlage mit Platzhaltern, je Kunde vorausfüllen, per Mail
+# unterschreiben lassen (einfache elektronische Signatur), PDF mit Siegel
+# und Zeitstempel. Die Brücke legt jedes fertig unterschriebene Dokument mit
+# Prüfprotokoll im Dokumentenarchiv (havora-dms, Paperless-ngx) ab: Dort
+# liegt die maßgebliche Übersicht je Kunde (Entscheidung E6, 2026-11-11).
+#
+# NUR HAVORA-TESTING (Thorsten, 2026-11-11): Testmodul wie havora-books. Das
+# Paket trägt das Feld Havora-Channel: testing (debian/control); freehold-ci
+# publish verweigert damit jedes andere Repository. Kein Eintrag in
+# havora-base bzw. einem anderen Metapaket. Lizenzfrage zum EE-Ordner des
+# Images offen (ADR 0044, Anfrage an Documenso).
+#
+# Bestandteile:
+# - Container havora-sign-documenso (rootless als hv-sign, offizielles Image
+#   unverändert, direkt vom Hersteller per Digest, kein Spiegel nach ADR
+#   0024). Documenso kann keinen Unix-Socket (HOSTNAME
+#   fest 0.0.0.0, Port 3000): Caddy erreicht es über 127.0.0.1:8236
+#   (Ausnahme nach ADR 0037).
+# - havora-sign-bridge.service (hv-sign, Python aus Debian): nimmt die
+#   Webhooks von Documenso auf 127.0.0.1:8237 an (Container über
+#   169.254.1.3, pasta), Warteschlange in SQLite, legt in Paperless ab.
+#   havora-sign-reconcile.timer gleicht stündlich ab (verpasste Webhooks,
+#   hängendes Versiegeln).
+# - havora-sign-setup.timer (root): Siegel-Zertifikat, Organisation, Team,
+#   API-Token und Webhook in Documenso, Dienstnutzer, Felder und Ansicht in
+#   Paperless; idempotent, alle 15 min und nach apply.
+name: sign
+package: havora-sign
+# Zusatzmodul: havora module enable sign
+tier: optional
+user: hv-sign
+datasets:
+  # Home: Umgebung, Podman-Speicher (Image ~1,5 GB), Siegel, Warteschlange
+  # der Brücke. Die PDFs selbst liegen in PostgreSQL (Documenso) bzw. in
+  # Paperless (Archiv)
+  - name: sign
+# identity: Authelia (SSO); proxy: sign.<domain>; db: PostgreSQL; dms:
+# Ablage in Paperless (Brücke)
+requires: [host, identity, proxy, db, dms]
+# Documenso (amd64) ist für x86-64-v3 gebaut: Skia und sharp enden auf
+# älteren CPUs mit invalid opcode (VM-E2E 2026-11-12). Hardware älter als
+# Haswell/Zen wird nicht unterstützt (Entscheidung Thorsten 2026-11-12);
+# havora-core >= 0.136.0 weist enable, validate und apply dann ab
+requires_cpu:
+  x86_64: x86-64-v3
+  reason:
+    de: "Documenso (Skia, sharp) ist für x86-64-v3 gebaut und stürzt ohne AVX2 ab"
+    en: "Documenso (Skia, sharp) is built for x86-64-v3 and crashes without AVX2"
+oidc_clients:
+  # Secret oidc_sign; Callback von Documenso (arctic, PKCE S256)
+  - id: sign
+    name: Elektronische Unterschrift
+    redirect_uris: ["https://{{ hostname('sign') }}/api/auth/callback/oidc"]
+    scopes: [openid, profile, email]
+    token_endpoint_auth_method: client_secret_basic
+    # Documenso liest email, name und email_verified nur aus dem ID-Token
+    # und lehnt ohne email_verified=true ab (havora-core >= 0.136.0,
+    # havora-identity >= 0.52.0)
+    id_token_claims: [email, email_verified, name]
+    allowed_groups: "config.sign.access.user_groups"
+databases: [sign]
+secrets:
+  # NEXTAUTH_SECRET (Sitzungen)
+  - {name: sign_session_secret, type: token, rotate: restart}
+  # Verschlüsseln 2FA-Daten und Secrets in der Datenbank; gehören in die
+  # Schlüsselsicherung
+  - name: sign_encryption_key
+    type: token
+    rotate: never
+    rotate_note: verschlüsselt Daten in der Datenbank von Documenso; ohne den alten Wert sind sie verloren
+  - name: sign_encryption_secondary_key
+    type: token
+    rotate: never
+    rotate_note: verschlüsselt Daten in der Datenbank von Documenso; ohne den alten Wert sind sie verloren
+  # Klartext im Header X-Documenso-Secret (kein HMAC); die Einrichtung
+  # gleicht den Webhook bei jedem Lauf ab
+  - {name: sign_webhook_secret, type: token, rotate: restart}
+  # API-Token der Brücke in Documenso (dort nur als SHA-512 gespeichert)
+  - {name: sign_api_token, type: token, rotate: restart}
+  # Token des Paperless-Dienstnutzers havora-sign (die ersten 40 Zeichen)
+  - {name: sign_paperless_token, type: token, rotate: restart}
+healthchecks: [havora-sign-documenso]
+status_checks:
+  - run: bin/status
+# Mail an Unterzeichner (Einladung, Erinnerung, Abschluss): ohne havora-mail
+# über smtp, sonst über Stalwart (Konto havora-smtp-sign)
+smtp:
+  name: Elektronische Unterschrift
+# Erreichbarkeit (ADR 0042, Entscheidung E2): Die Signierseiten müssen für
+# externe Unterzeichner öffentlich sein (Link per Mail); Verwaltung,
+# Anmeldung und API bleiben intern (Template: alles außer der Liste
+# öffentlicher Pfade mit havora-only-internal)
+exposure:
+  - id: signing
+    class: required
+    hostnames: [sign]
+    label: {de: Signierseiten für Unterzeichner, en: Signing pages for signers}
+    reason:
+      de: Kunden und Partner unterschreiben über einen Link aus der Mail, ohne VPN und ohne Konto
+      en: Customers and partners sign via a link from the mail, without VPN or account
+    paths:
+      - path: /
+        zone: internal
+        reason: {de: "Verwaltung, Anmeldung und API (alles außer den Signierseiten)", en: "Administration, login and API (everything except the signing pages)"}
+      - path: /sign/
+        zone: public
+        reason: {de: Signierseite (Link aus der Mail), en: Signing page (link from the mail)}
+      - path: /api/v1/
+        zone: "off"
+        reason: {de: "alte API, nicht gebraucht", en: "legacy API, not used"}
+      - path: /api/jobs/
+        zone: "off"
+        reason: {de: interne Jobs (nur Documenso selbst), en: internal jobs (Documenso only)}
+      - path: /ingest/
+        zone: "off"
+        reason: {de: Weiterleitung zu PostHog (Telemetrie), en: PostHog relay (telemetry)}
+notices:
+  - when: "true"
+    level: info
+    path: sign
+    message: >-
+      Elektronische Unterschrift (Documenso) ist ein Testmodul (nur
+      havora-testing; Lizenzfrage zum EE-Ordner offen, ADR 0044). Die
+      AD-Gruppen aus sign.access.user_groups müssen angelegt sein
+      (samba-tool group add …). Einfache elektronische Signatur: für
+      Schriftform-Fälle nicht geeignet, keine Rechtsberatung
+  - when: "smtp() is none"
+    path: smtp
+    message: >-
+      kein SMTP-Relay angegeben: Die elektronische Unterschrift kann keine
+      Signierlinks per Mail verschicken. Relay im gemeinsamen Abschnitt
+      smtp eintragen (oder havora-mail aktivieren)
+  - when: "config.sign.seal.mode == 'file' and not config.sign.seal.file"
+    path: sign/seal
+    message: >-
+      sign.seal.mode file braucht sign.seal.file (PKCS#12 mit dem
+      Siegel-Zertifikat) und sign.seal.passphrase_file
+portal:
+  - id: unterschrift
+    title: {de: Unterschrift, en: Signing}
+    description:
+      de: Verträge elektronisch unterschreiben lassen (Documenso, Testmodul)
+      en: Have contracts signed electronically (Documenso, test module)
+    host: sign
+    icon: link
+    order: 58
+files:
+  # Einstellungen und Secrets (Datenbank, SSO, SMTP, Telemetrie aus) als
+  # Umgebung; Podman liest sie nur beim Start
+  - template: documenso.env.j2
+    dest: "{{ home }}/documenso.env"
+    mode: "0600"
+    owner: hv-sign
+    reload: [havora-sign-documenso.service]
+    restart: true
+  # Zugang der Brücke (Documenso-API, Paperless-API, Webhook-Secret)
+  - template: bridge.json.j2
+    dest: "{{ home }}/bridge.json"
+    mode: "0600"
+    owner: hv-sign
+    reload: [havora-sign-bridge.service]
+    restart: true
+  # Einrichtung (bin/setup, root): ohne Secrets, die liest sie aus
+  # bridge.json; Neustart des Timers stößt sie nach 1 min an
+  - template: setup.json.j2
+    dest: /etc/havora/sign-setup.json
+    reload: [havora-sign-setup.timer]
+    restart: true
+  # Adresse bei havora-proxy
+  - template: proxy.caddy.j2
+    dest: /etc/havora/proxy.d/sign.caddy
+    check: [/usr/sbin/havora-proxy, check]
+    reload: [havora-proxy-reload.service]
+quadlets:
+  - file: havora-sign-documenso.container
+enable:
+  - havora-sign-bridge.service
+  - havora-sign-reconcile.timer
+  - havora-sign-setup.timer

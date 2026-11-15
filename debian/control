@@ -1,0 +1,35 @@
+Source: havora-sign
+Section: admin
+Priority: optional
+Maintainer: Thorsten Spille <thorsten.spille@gmail.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Homepage: https://code.bashclub.org/freehold-office/havora-sign
+Vcs-Git: https://code.bashclub.org/freehold-office/havora-sign.git
+Vcs-Browser: https://code.bashclub.org/freehold-office/havora-sign
+Rules-Requires-Root: no
+
+Package: havora-sign
+Architecture: all
+# id_token_claims (Documenso liest Name und Mail aus dem ID-Token) und
+# Policy-Ausnahme für das Documenso-Image ab havora-core 0.136.0,
+# Claims in Authelia ab havora-identity 0.52.0; Ablage in Paperless
+# (havora-dms, Container havora-dms-paperless); pdftotext für die
+# Sichtprüfung, openssl für das Siegel
+Depends: havora-core (>= 0.136.0), havora-identity (>= 0.52.0), havora-host (>= 0.136.0),
+ havora-postgres (>= 0.4.0), havora-dms (>= 0.7.0), openssl, podman, poppler-utils, python3,
+ ${misc:Depends}
+# Nur havora-testing: freehold-ci publish (check.sh) veröffentlicht ein
+# Paket mit diesem Feld in kein anderes Repository; eine spätere Freigabe
+# nach stable muss es ebenso auslassen
+XB-Havora-Channel: testing
+Description: Havora Workspace – Elektronische Unterschrift (Documenso, Testmodul)
+ Verträge als PDF-Vorlage mit Platzhaltern je Kunde vorausfüllen und per
+ Mail unterschreiben lassen (einfache elektronische Signatur), mit Siegel
+ und Zeitstempel. Rootless im Container des Dienstnutzers hv-sign unter
+ sign.<domain>; Signierseiten öffentlich, Verwaltung nur intern. Eine
+ Brücke legt jeden fertigen Vertrag mit Prüfprotokoll im Dokumentenarchiv
+ (Paperless-ngx) beim Kunden ab.
+ .
+ Testmodul, nur in havora-testing. Keine Rechtsberatung: Für Verträge mit
+ Schriftform reicht die einfache elektronische Signatur nicht.

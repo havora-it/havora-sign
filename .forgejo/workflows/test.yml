@@ -1,0 +1,81 @@
+# Lint, Tests, Paketbau und Installationstest (tests/ci.sh) sowie Quadlet-Lint
+# aus freehold-ci bei jedem Push und Pull Request. Läuft im nackten
+# Container debian-13 (Runner der bashclub-Infrastruktur), den der Job
+# verändern darf.
+name: Tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: debian-13
+    steps:
+      - uses: https://code.bashclub.org/bashclub/ci-tools/setup-distro@v1
+      - uses: actions/checkout@v4
+      - name: Lint, Tests, Paketbau, Installationstest
+        run: sh tests/ci.sh
+      - name: Quadlet-Lint (freehold-ci)
+        env:
+          # Lesezugriff auf das (bis zum ersten Release private) freehold-ci;
+          # das Token des Laufs gilt nur für dieses Repo. Org-Secret, z. B.
+          # Token von freehold-bot mit read:repository
+          TOKEN: ${{ secrets.FREEHOLD_CI_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::Quadlet-Lint übersprungen: Org-Secret FREEHOLD_CI_TOKEN fehlt (Lesezugriff auf freehold-ci)"
+            exit 0
+          fi
+          DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends podman >/dev/null
+          auth=$(printf 'ci:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraHeader="Authorization: Basic $auth" clone -q --depth 1 \
+            https://code.bashclub.org/freehold-office/freehold-ci.git /tmp/freehold-ci
+          python3 /tmp/freehold-ci/lint/quadlet-lint.py --dryrun module/quadlet
+      - name: Modulvertrag (havora module lint, freehold-ci)
+        env:
+          # Lesezugriff auf freehold-ci und freehold-core (havora-core aus
+          # main); Org-Secret wie beim Quadlet-Lint
+          TOKEN: ${{ secrets.FREEHOLD_CI_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "::error::Org-Secret FREEHOLD_CI_TOKEN fehlt"; exit 1; fi
+          auth=$(printf 'ci:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraHeader="Authorization: Basic $auth" clone -q --depth 1 -b main \
+            https://code.bashclub.org/freehold-office/freehold-ci.git /tmp/freehold-ci-modlint
+          sh /tmp/freehold-ci-modlint/lint/module-lint.sh module/module.yaml
+      # Pull Request: Warnung, wenn Paketdateien sich ohne Versionssprung
+      # ändern (publish veröffentlicht jede Version nur einmal)
+      - name: Versionssprung (freehold-ci, nur Warnung)
+        if: github.event_name == 'pull_request'
+        env:
+          TOKEN: ${{ secrets.FREEHOLD_CI_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "::error::Org-Secret FREEHOLD_CI_TOKEN fehlt"; exit 1; fi
+          auth=$(printf 'ci:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraHeader="Authorization: Basic $auth" clone -q --depth 1 -b main \
+            https://code.bashclub.org/freehold-office/freehold-ci.git /tmp/freehold-ci-version
+          sh /tmp/freehold-ci-version/lint/version-bump.sh "${{ github.base_ref }}"
+      # Push auf main: Paket nach havora-testing. NUR havora-testing: Das
+      # Paket trägt Havora-Channel: testing (debian/control); publish/check.sh
+      # aus freehold-ci bricht ab, wenn es in ein anderes Repository soll.
+      # Push auf main: Pakete nach havora-testing (bashclub-Pulp, Übergang
+      # bis apt.havora-it.de) mit der Composite-Action publish aus
+      # freehold-ci. Das Repo ist privat, deshalb Clone mit Token statt
+      # uses: über die URL
+      - name: freehold-ci holen (Veröffentlichung)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ secrets.FREEHOLD_CI_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "::error::Org-Secret FREEHOLD_CI_TOKEN fehlt"; exit 1; fi
+          auth=$(printf 'ci:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraHeader="Authorization: Basic $auth" clone -q --depth 1 -b main \
+            https://code.bashclub.org/freehold-office/freehold-ci.git .freehold-ci
+      - name: Veröffentlichen (havora-testing)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.freehold-ci/publish
+        with:
+          pulp-url: ${{ secrets.PULP_URL }}
+          pulp-user: ${{ secrets.PULP_USER }}
+          pulp-password: ${{ secrets.PULP_PASSWORD }}
+          signing-service: ${{ secrets.PULP_SIGNING_SERVICE }}

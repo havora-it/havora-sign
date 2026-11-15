@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "sign_ad_group": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[^\"\\[\\]:;|=+*?<>/\\\\,#\\t\\n\\r]+$",
+      "description": "Name einer AD-Gruppe (sAMAccountName)"
+    }
+  },
+  "properties": {
+    "sign": {
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "description": "Elektronische Unterschrift havora-sign auf Basis von Documenso unter sign.<domain.primary> (übersteuerbar mit domain.hostnames.sign). TESTMODUL, nur havora-testing. Einfache elektronische Signatur (EES) mit Siegel und Zeitstempel; keine Rechtsberatung, für Schriftform-Fälle nicht geeignet (Anleitung QES in freehold-docs). Signierseiten öffentlich, Verwaltung nur intern (ADR 0042). Fertig unterschriebene Verträge legt die Brücke im Dokumentenarchiv (havora-dms) ab.",
+      "properties": {
+        "access": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "properties": {
+            "user_groups": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/sign_ad_group"},
+              "uniqueItems": true,
+              "default": ["havora-sign-users"],
+              "description": "Mitglieder dürfen sich per SSO anmelden, Vorlagen anlegen und Verträge versenden. Die Einrichtung nimmt jedes Konto in die gemeinsame Organisation auf. Für Unterzeichner braucht es kein Konto"
+            },
+            "admins": {
+              "type": "array",
+              "items": {"type": "string", "format": "email", "minLength": 3},
+              "uniqueItems": true,
+              "default": [],
+              "description": "Mailadressen von Konten, die zusätzlich Instanz-Admin von Documenso werden (Seite /admin). Leer: niemand; Einstellungen setzt ohnehin die Einrichtung"
+            }
+          }
+        },
+        "organisation_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Name der gemeinsamen Organisation in Documenso (erscheint in Mails an Unterzeichner). Standard: customer.name"
+        },
+        "seal": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "Siegel-Zertifikat, mit dem Documenso jedes fertige PDF versiegelt (PAdES). Entscheidung E3: eigene CA als Standard, gekauftes Zertifikat (z. B. AATL, von Acrobat ohne Warnung anerkannt) optional",
+          "properties": {
+            "mode": {
+              "enum": ["pki", "file"],
+              "default": "pki",
+              "description": "pki: Siegel aus eigener CA, von der Einrichtung erzeugt und vor Ablauf erneuert (Prüfprogramme zeigen „Aussteller nicht vertrauenswürdig“, das Siegel ist trotzdem gültig). file: eigenes PKCS#12 aus sign.seal.file"
+            },
+            "file": {
+              "type": "string",
+              "pattern": "^/[^\\s]+$",
+              "description": "Nur mode file: Pfad einer PKCS#12-Datei (Zertifikat mit Schlüssel und Kette) auf dem Server, z. B. /etc/havora/secrets/sign-seal.p12 (root, 0600)"
+            },
+            "passphrase_file": {
+              "type": "string",
+              "pattern": "^/[^\\s]+$",
+              "description": "Nur mode file: Datei mit dem Passwort der PKCS#12-Datei (eine Zeile, root, 0600)"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "Nur mode pki: Name (CN) des Siegels. Standard: „<customer.name> Dokumentensiegel“"
+            }
+          }
+        },
+        "timestamp_authority": {
+          "type": "string",
+          "pattern": "^(https?://[^\\s,]+)?$",
+          "default": "http://timestamp.digicert.com",
+          "description": "Zeitstempeldienst (RFC 3161) für jedes Siegel (Entscheidung E4). Nur EIN Dienst: Documenso wählt aus einer Liste zufällig. Fällt er aus, versiegelt Documenso nicht und versucht es später erneut (havora status warnt). Leer: kein Zeitstempel (nicht empfohlen). Die einzige gewollte Verbindung nach außen"
+        },
+        "signing_reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Grund im Siegel. Standard: „Elektronisch unterzeichnet – <customer.name>“"
+        },
+        "hide_documenso_footer": {
+          "type": "boolean",
+          "default": false,
+          "description": "Fußzeile „Documenso, Inc., San Francisco“ in Mails und Zertifikat durch die Firmendaten ersetzen (Claim-Flags allowCustomBranding und hidePoweredBy). Standard aus, bis Documenso bestätigt, dass das in der Community Edition erlaubt ist (Anfrage, ADR 0044)"
+        },
+        "company_details": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Firmendaten für die Fußzeile (nur mit hide_documenso_footer), z. B. Name und Anschrift. Standard: customer.name"
+        },
+        "paperless": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "properties": {
+            "document_type": {
+              "type": "string",
+              "minLength": 1,
+              "default": "Vertrag",
+              "description": "Dokumenttyp des unterschriebenen PDF in Paperless"
+            },
+            "audit_document_type": {
+              "type": "string",
+              "minLength": 1,
+              "default": "Prüfprotokoll",
+              "description": "Dokumenttyp des Prüfprotokolls (eigenes Dokument, verknüpft)"
+            }
+          }
+        },
+        "visual_check": {
+          "type": "boolean",
+          "default": true,
+          "description": "Sichtprüfung je fertigem Vertrag (Stolperstein Platzhalter, Entscheidung E9): Text der Vorlage, der im unterschriebenen PDF unter einer Feldabdeckung liegt, meldet die Brücke als Notiz, Tag sichtpruefung-warnung und in havora status"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+[Unit]
+Description=Havora Workspace: Brücke elektronische Unterschrift → Dokumentenarchiv
+After=havora-unlock.service havora-data-unlocked.target network-online.target
+# Nur mit entsperrten Daten und gerenderten Einstellungen (havora apply)
+ConditionPathIsMountPoint=/srv/hv/sign
+ConditionPathExists=/srv/hv/sign/bridge.json
+
+[Service]
+User=hv-sign
+Group=hv-sign
+ExecStart=/usr/share/havora/modules/sign/bin/bridge serve
+Restart=on-failure
+RestartSec=10s
+# Lauscht nur auf 127.0.0.1:8237 (Webhook aus dem Container über
+# 169.254.1.3); Inhalte der Webhooks loggt die Brücke nie
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/hv/sign
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryHigh=192M
+MemoryMax=256M
+
+[Install]
+WantedBy=havora-data-unlocked.target

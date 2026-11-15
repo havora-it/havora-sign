@@ -1,0 +1,304 @@
+#!/usr/bin/python3 -I
+"""Einrichtung von havora-sign (havora-sign-setup.service, root, idempotent).
+
+1. Siegel: PKCS#12 und Passwort unter <home>/seal (cert.p12, seal.env).
+   mode pki: eigene Siegel-CA des Servers (Schlüssel 0600 unter
+   <home>/seal-ca, root, nicht im Container) und ein Siegel-Zertifikat (EKU Document Signing,
+   825 Tage), 60 Tage vor Ablauf erneuert. Übergang, bis havora-pki einen
+   Aussteller für Siegel anbietet (Folgeauftrag). mode file: PKCS#12 und
+   Passwort aus den Dateien der Antwortdatei übernehmen.
+   Neues Siegel: Documenso neu starten.
+2. Documenso (Container läuft und ist gesund): lib/documenso_setup.mjs per
+   podman exec (Organisation, Team, Mitglieder, Claim, Einstellungen,
+   API-Token und Webhook der Brücke).
+3. Paperless (havora-dms läuft): lib/paperless_setup.py per podman exec im
+   Container havora-dms-paperless (Dienstnutzer havora-sign, Token,
+   Typen, Tags, Felder, Ansicht).
+
+Zustand für havora status in /var/lib/havora-sign/setup.json. Exit 75,
+wenn ein Container noch nicht bereit ist (systemd wiederholt), 1 bei
+Fehlern.
+
+Umgebung für Tests: HAVORA_SIGN_SETUP (Pfad der Einstellungen),
+HAVORA_SIGN_STATE (Zustandsverzeichnis), HAVORA_SIGN_EXEC (Programm statt
+podman exec: <prog> <container> <befehl…>), HAVORA_SIGN_NO_CHOWN.
+"""
+import datetime
+import hashlib
+import json
+import os
+import pwd
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SETUP = os.environ.get("HAVORA_SIGN_SETUP") or "/etc/havora/sign-setup.json"
+STATE = os.environ.get("HAVORA_SIGN_STATE") or "/var/lib/havora-sign"
+LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
+USER, DMS_USER = "hv-sign", "hv-dms"
+CONTAINER, DMS_CONTAINER = "havora-sign-documenso", "havora-dms-paperless"
+SEAL_DAYS, RENEW_DAYS, CA_DAYS = 825, 60, 3650
+# Document Signing (RFC 9336)
+EKU_DOCSIGN = "1.3.6.1.5.5.7.3.36"
+NOT_READY = 75
+
+
+class NotReady(Exception):
+    pass
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def owner(path, user=USER, mode=None):
+    if mode is not None:
+        os.chmod(path, mode)
+    if os.environ.get("HAVORA_SIGN_NO_CHOWN"):
+        return
+    pw = pwd.getpwnam(user)
+    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+
+def write_file(path, data, mode=0o600, user=USER):
+    """Atomar schreiben; True, wenn sich der Inhalt geändert hat."""
+    if isinstance(data, str):
+        data = data.encode()
+    try:
+        with open(path, "rb") as f:
+            if f.read() == data:
+                return False
+    except OSError:
+        pass
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    owner(tmp, user, mode)
+    os.replace(tmp, path)
+    return True
+
+
+def openssl(*args, data=None):
+    done = subprocess.run(["openssl", *args], input=data, capture_output=True, timeout=120)
+    if done.returncode != 0:
+        raise RuntimeError(f"openssl {args[0]}: {done.stderr.decode(errors='replace').strip()[-300:]}")
+    return done.stdout
+
+
+def not_after(cert_pem):
+    out = openssl("x509", "-noout", "-enddate", data=cert_pem).decode().strip()
+    return datetime.datetime.strptime(out.split("=", 1)[1], "%b %d %H:%M:%S %Y %Z").replace(
+        tzinfo=datetime.timezone.utc)
+
+
+def _p12_cert(p12, passphrase):
+    env = dict(os.environ, HAVORA_P12_PASS=passphrase)
+    done = subprocess.run(["openssl", "pkcs12", "-in", p12, "-nokeys", "-clcerts", "-passin", "env:HAVORA_P12_PASS"],
+                          capture_output=True, env=env, timeout=60)
+    if done.returncode != 0:
+        raise RuntimeError(f"PKCS#12 {p12} nicht lesbar: {done.stderr.decode(errors='replace').strip()[-200:]}")
+    return done.stdout
+
+
+def seal_pki(seal_dir, subject, now):
+    """Eigene Siegel-CA und Siegel; True, wenn ein neues Siegel entstand."""
+    # CA außerhalb von seal/ (das ist in den Container eingebunden): Der
+    # Container darf den CA-Schlüssel nicht lesen; root besitzt sie
+    ca_dir = os.path.join(os.path.dirname(seal_dir), "seal-ca")
+    os.makedirs(ca_dir, mode=0o700, exist_ok=True)
+    os.chmod(ca_dir, 0o700)
+    ca_key, ca_crt = os.path.join(ca_dir, "ca.key"), os.path.join(ca_dir, "ca.crt")
+    if not (os.path.exists(ca_key) and os.path.exists(ca_crt)):
+        openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384", "-out", ca_key)
+        os.chmod(ca_key, 0o600)
+        openssl("req", "-x509", "-new", "-key", ca_key, "-sha384", "-days", str(CA_DAYS), "-out", ca_crt,
+                "-subj", f"/CN={subject} CA", "-addext", "basicConstraints=critical,CA:true,pathlen:0",
+                "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        log("Siegel-CA angelegt")
+    p12, env = os.path.join(seal_dir, "cert.p12"), os.path.join(seal_dir, "seal.env")
+    if os.path.exists(p12) and os.path.exists(env):
+        try:
+            passphrase = read_env(env).get("NEXT_PRIVATE_SIGNING_PASSPHRASE", "")
+            cert = _p12_cert(p12, passphrase)
+            if not_after(cert) - now > datetime.timedelta(days=RENEW_DAYS) and subject in openssl(
+                    "x509", "-noout", "-subject", data=cert).decode():
+                return False
+        except RuntimeError as e:
+            log(f"Siegel wird neu erzeugt: {e}")
+    work = tempfile.mkdtemp(dir=seal_dir, prefix=".neu-")
+    try:
+        key, csr, crt, ext = (os.path.join(work, n) for n in ("seal.key", "seal.csr", "seal.crt", "ext.cnf"))
+        openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072", "-out", key)
+        openssl("req", "-new", "-key", key, "-subj", f"/CN={subject}", "-out", csr)
+        with open(ext, "w", encoding="utf-8") as f:
+            f.write("basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature,nonRepudiation\n"
+                    f"extendedKeyUsage={EKU_DOCSIGN}\nsubjectKeyIdentifier=hash\n"
+                    "authorityKeyIdentifier=keyid\n")
+        openssl("x509", "-req", "-in", csr, "-CA", ca_crt, "-CAkey", ca_key, "-CAcreateserial", "-days",
+                str(SEAL_DAYS), "-sha256", "-extfile", ext, "-out", crt)
+        passphrase = secrets.token_urlsafe(24)
+        envp = dict(os.environ, HAVORA_P12_PASS=passphrase)
+        out = os.path.join(work, "cert.p12")
+        done = subprocess.run(["openssl", "pkcs12", "-export", "-inkey", key, "-in", crt, "-certfile", ca_crt,
+                               "-name", subject, "-out", out, "-passout", "env:HAVORA_P12_PASS"],
+                              capture_output=True, env=envp, timeout=60)
+        if done.returncode != 0:
+            raise RuntimeError(f"PKCS#12: {done.stderr.decode(errors='replace').strip()[-200:]}")
+        with open(out, "rb") as f:
+            write_file(p12, f.read())
+        write_file(env, f"NEXT_PRIVATE_SIGNING_PASSPHRASE={passphrase}\n")
+        log(f"Siegel erzeugt: CN={subject}, {SEAL_DAYS} Tage")
+        return True
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def seal_file(seal_dir, src, passfile):
+    with open(src, "rb") as f:
+        data = f.read()
+    with open(passfile, encoding="utf-8") as f:
+        passphrase = f.read().strip()
+    _p12_cert(src, passphrase)
+    changed = write_file(os.path.join(seal_dir, "cert.p12"), data)
+    changed |= write_file(os.path.join(seal_dir, "seal.env"), f"NEXT_PRIVATE_SIGNING_PASSPHRASE={passphrase}\n")
+    return changed
+
+
+def read_env(path):
+    values = {}
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            if "=" in raw and not raw.startswith("#"):
+                k, v = raw.rstrip("\n").split("=", 1)
+                values[k] = v
+    return values
+
+
+def seal_info(seal_dir):
+    try:
+        env = read_env(os.path.join(seal_dir, "seal.env"))
+        cert = _p12_cert(os.path.join(seal_dir, "cert.p12"), env.get("NEXT_PRIVATE_SIGNING_PASSPHRASE", ""))
+        subject = openssl("x509", "-noout", "-subject", data=cert).decode().strip()
+        return {"subject": subject.split("=", 1)[-1].strip(), "not_after": not_after(cert).isoformat()}
+    except (OSError, RuntimeError, ValueError) as e:
+        return {"error": str(e)[:200]}
+
+
+def user_cmd(user, args):
+    if os.environ.get("HAVORA_SIGN_EXEC"):
+        return [os.environ["HAVORA_SIGN_EXEC"], *args]
+    uid = pwd.getpwnam(user).pw_uid
+    return ["runuser", "-u", user, "--", "env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+            f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", *args]
+
+
+def unit_active(user, unit):
+    if os.environ.get("HAVORA_SIGN_EXEC"):
+        return True
+    done = subprocess.run(["systemctl", "--user", "-M", f"{user}@", "is-active", unit],
+                          capture_output=True, text=True, timeout=30)
+    return done.stdout.strip() == "active"
+
+
+def podman_exec(user, container, args, data, workdir=None):
+    cmd = ["podman", "exec", "-i", *(["-w", workdir] if workdir else []), container, *args]
+    if os.environ.get("HAVORA_SIGN_EXEC"):
+        cmd = [container, *args]
+    done = subprocess.run(user_cmd(user, cmd), input=json.dumps(data), capture_output=True, text=True,
+                          timeout=600, cwd="/")
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    if done.returncode != 0 or not lines:
+        # Ausgabe kann Feldnamen enthalten, nie Secrets (die gehen nur über stdin)
+        raise RuntimeError(f"{container}: {(done.stderr or done.stdout).strip()[-400:]}")
+    return json.loads(lines[-1])
+
+
+def documenso(conf, bridge):
+    if not unit_active(USER, f"{CONTAINER}.service"):
+        # Erster Lauf: Die Unit startet erst mit seal/seal.env
+        # (ConditionPathExists), apply hat sie davor übersprungen
+        start_documenso()
+        raise NotReady("Documenso läuft noch nicht (Start angestoßen)")
+    with open(os.path.join(LIB, "documenso_setup.mjs"), encoding="utf-8") as f:
+        code = f.read()
+    token = bridge["documenso_token"]
+    spec = {"service_email": conf["service_email"], "organisation_name": conf["organisation_name"],
+            "team_name": "Verträge", "team_url": "havora-vertraege", "org_url": "havora",
+            "admins": conf["admins"], "api_token_hash": hashlib.sha512(token.encode()).hexdigest(),
+            "webhook_url": conf["webhook_url"], "webhook_secret": bridge["webhook_secret"],
+            "timezone": conf["timezone"], "hide_footer": conf["hide_documenso_footer"],
+            "company_details": conf["company_details"]}
+    return podman_exec(USER, CONTAINER, ["node", "--input-type=module", "-e", code], spec,
+                       workdir="/app/apps/remix")
+
+
+LOADER = "import sys, json; d = json.load(sys.stdin); exec(d['code'], {'SPEC': d['spec'], '__name__': 'havora'})"
+
+
+def paperless(conf, bridge):
+    if not unit_active(DMS_USER, f"{DMS_CONTAINER}.service"):
+        raise NotReady("Paperless (havora-dms) läuft noch nicht")
+    with open(os.path.join(LIB, "paperless_setup.py"), encoding="utf-8") as f:
+        code = f.read()
+    spec = {"token": bridge["paperless_token"], "document_type": conf["paperless"]["document_type"],
+            "audit_document_type": conf["paperless"]["audit_document_type"]}
+    return podman_exec(DMS_USER, DMS_CONTAINER, ["python3", "manage.py", "shell", "-v", "0", "-c", LOADER],
+                       {"code": code, "spec": spec}, workdir="/usr/src/paperless/src")
+
+
+def start_documenso(restart=False):
+    """Documenso (neu) starten, ohne auf healthy zu warten (Notify=healthy)."""
+    if os.environ.get("HAVORA_SIGN_EXEC"):
+        return
+    subprocess.run(["systemctl", "--user", "-M", f"{USER}@", "restart" if restart else "start", "--no-block",
+                    f"{CONTAINER}.service"], capture_output=True, timeout=300)
+
+
+def main():
+    conf = read_json(SETUP)
+    home = conf["home"]
+    bridge = read_json(os.path.join(home, "bridge.json"))
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    seal_dir = os.path.join(home, "seal")
+    os.makedirs(seal_dir, mode=0o700, exist_ok=True)
+    owner(seal_dir, USER, 0o700)
+    state = {"time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "errors": []}
+    now = datetime.datetime.now(datetime.timezone.utc)
+    seal = conf["seal"]
+    if seal["mode"] == "file":
+        if not seal.get("file") or not seal.get("passphrase_file"):
+            raise SystemExit("sign.seal.mode file braucht sign.seal.file und sign.seal.passphrase_file")
+        new_seal = seal_file(seal_dir, seal["file"], seal["passphrase_file"])
+    else:
+        new_seal = seal_pki(seal_dir, seal["subject"], now)
+    for name in ("cert.p12", "seal.env"):
+        owner(os.path.join(seal_dir, name), USER, 0o600)
+    state["seal"] = dict(seal_info(seal_dir), mode=seal["mode"])
+    if new_seal:
+        start_documenso(restart=True)
+    code = 0
+    for name, step in (("documenso", documenso), ("paperless", paperless)):
+        try:
+            state[name] = step(conf, bridge)
+            log(f"{name}: {', '.join(state[name].get('changed') or []) or 'unverändert'}")
+        except NotReady as e:
+            state["errors"].append(f"{name}: {e}")
+            log(f"{name}: {e}")
+            code = code or NOT_READY
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+            state["errors"].append(f"{name}: {e}"[:500])
+            log(f"FEHLER {name}: {e}")
+            code = 1
+    write_file(os.path.join(STATE, "setup.json"), json.dumps(state, indent=2) + "\n", user="root")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

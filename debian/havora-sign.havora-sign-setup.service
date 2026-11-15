@@ -1,0 +1,21 @@
+[Unit]
+Description=Havora Workspace: Elektronische Unterschrift einrichten (Siegel, Documenso, Paperless)
+After=havora-unlock.service
+ConditionPathIsMountPoint=/srv/hv/sign
+ConditionPathExists=/etc/havora/sign-setup.json
+# Rückzug wie havora-dms-sync: höchstens etwa 8 Starts je Stunde bei
+# Dauerfehlern
+StartLimitIntervalSec=1h
+StartLimitBurst=20
+
+[Service]
+Type=oneshot
+ExecStart=/usr/share/havora/modules/sign/bin/setup
+TimeoutStartSec=900
+# 75: Container noch nicht bereit (Documenso startet, Paperless startet)
+Restart=on-failure
+RestartSec=1min
+RestartSteps=4
+RestartMaxDelaySec=15min
+StateDirectory=havora-sign
+StateDirectoryMode=0700

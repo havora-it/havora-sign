@@ -1,0 +1,478 @@
+"""Modul sign: Vertrag, Schema, Templates, Quadlet, Brücke, Einrichtung, Status.
+
+Rendert wie havora-core (Jinja2, StrictUndefined, Globals hostname, secret,
+database, smtp, visibility), aber mit Stubs statt des Pakets. Den
+Modulvertrag gegen das echte havora-core prüft die CI mit havora module
+lint.
+"""
+import configparser
+import copy
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import jinja2
+import jsonschema
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+MODULE = ROOT / "module"
+META = yaml.safe_load((MODULE / "module.yaml").read_text())
+SCHEMA = json.loads((MODULE / "schema.json").read_text())
+sys.path.insert(0, str(MODULE / "lib"))
+import sign_bridge  # noqa: E402
+
+RELAY = {"host": "mail.muster.de", "port": 587, "encryption": "starttls", "username": "havora-smtp-sign",
+         "password": "Pw0rd", "sender": "sign@muster.de", "local": True}
+
+
+def defaults(schema, value=None):
+    value = {} if value is None else copy.deepcopy(value)
+    for key, sub in schema.get("properties", {}).items():
+        if key not in value and "default" in sub:
+            value[key] = copy.deepcopy(sub["default"])
+        if isinstance(value.get(key), dict) and "properties" in sub:
+            value[key] = defaults(sub, value[key])
+    return value
+
+
+def config(sign=None, mail=True):
+    cfg = {
+        "customer": {"id": "muster", "name": "Muster GmbH", "timezone": "Europe/Berlin"},
+        "domain": {"primary": "muster.de", "hostnames": {}},
+        "sign": defaults(SCHEMA["properties"]["sign"], sign or {}),
+    }
+    if mail:
+        cfg["mail"] = {}
+    return cfg
+
+
+def render(path, cfg, visibility="public", relay=RELAY):
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+    env.globals.update(
+        config=cfg,
+        hostname=lambda label: f"{label}.{cfg['domain']['primary']}",
+        secret=lambda name: f"secret-{name}-" + "x" * 50,
+        database=lambda: {"name": "sign", "user": "sign", "port": 5432, "password": "Pw0rd 123"},
+        smtp=lambda: relay,
+        visibility=lambda label: visibility,
+        home="/srv/hv/sign",
+    )
+    return env.from_string(path.read_text()).render()
+
+
+def env_file(text):
+    out = {}
+    for raw in text.splitlines():
+        if raw and not raw.startswith("#"):
+            key, _, value = raw.partition("=")
+            out[key] = value
+    return out
+
+
+# --- Vertrag und Templates ------------------------------------------------------
+def test_schema_defaults_valid():
+    jsonschema.Draft202012Validator.check_schema(SCHEMA)
+    cfg = config()
+    jsonschema.validate({"sign": cfg["sign"]}, SCHEMA)
+    assert cfg["sign"]["access"]["user_groups"] == ["havora-sign-users"]
+    assert cfg["sign"]["seal"]["mode"] == "pki"
+    assert cfg["sign"]["timestamp_authority"] == "http://timestamp.digicert.com"
+    assert cfg["sign"]["hide_documenso_footer"] is False
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({"sign": {"timestamp_authority": "http://a,http://b"}}, SCHEMA)
+
+
+def test_module_contract():
+    assert META["name"] == "sign" and META["package"] == "havora-sign"
+    assert META["tier"] == "optional" and META["user"] == "hv-sign"
+    assert {"db", "identity", "proxy", "dms"} <= set(META["requires"])
+    assert META["databases"] == ["sign"]
+    assert "hostnames" not in META and "internal_hostnames" not in META
+    (signing,) = META["exposure"]
+    assert signing["class"] == "required" and signing["hostnames"] == ["sign"]
+    zones = {p["path"]: p["zone"] for p in signing["paths"]}
+    assert zones["/"] == "internal" and zones["/sign/"] == "public" and zones["/api/v1/"] == "off"
+    (client,) = META["oidc_clients"]
+    assert client["id_token_claims"] == ["email", "email_verified", "name"]
+    assert client.get("require_pkce", True) is True
+    rotate = {s["name"]: s.get("rotate") for s in META["secrets"]}
+    assert rotate["sign_encryption_key"] == rotate["sign_encryption_secondary_key"] == "never"
+    assert set(META["enable"]) == {"havora-sign-bridge.service", "havora-sign-reconcile.timer",
+                                   "havora-sign-setup.timer"}
+
+
+def test_env_no_telemetry_sso_only():
+    env = env_file(render(MODULE / "templates/documenso.env.j2", config()))
+    # Keine Verbindungen nach außen außer TSA (Spike)
+    assert env["DOCUMENSO_DISABLE_TELEMETRY"] == "true"
+    assert env["CHECKPOINT_DISABLE"] == "1" and env["NPM_CONFIG_UPDATE_NOTIFIER"] == "false"
+    for key in ("NEXT_PRIVATE_DOCUMENSO_LICENSE_KEY", "NEXT_PUBLIC_POSTHOG_KEY", "NEXT_PUBLIC_TURNSTILE_SITE_KEY",
+                "NEXT_PRIVATE_DOCUMENT_CONVERSION_URL", "NEXT_PUBLIC_FEATURE_BILLING_ENABLED"):
+        assert env[key] == ""
+    assert not any(k.startswith(("GOOGLE_VERTEX", "NEXT_PRIVATE_GOOGLE_CLIENT", "NEXT_PRIVATE_MICROSOFT_CLIENT"))
+                   for k in env)
+    assert env["NEXT_PRIVATE_SIGNING_TIMESTAMP_AUTHORITY"] == "http://timestamp.digicert.com"
+    assert env["NEXT_PUBLIC_DISABLE_EMAIL_PASSWORD_SIGNIN"] == "true"
+    assert env["NEXT_PUBLIC_DISABLE_EMAIL_PASSWORD_SIGNUP"] == "true"
+    assert env["NEXT_PRIVATE_OIDC_WELL_KNOWN"] == "https://sso.muster.de/.well-known/openid-configuration"
+    assert env["NEXT_PRIVATE_OIDC_CLIENT_ID"] == "sign"
+    assert env["NEXT_PUBLIC_WEBAPP_URL"] == "https://sign.muster.de"
+    assert env["NODE_ENV"] == "production"
+    url = urllib.parse.urlsplit(env["NEXT_PRIVATE_DATABASE_URL"])
+    assert (url.hostname, url.port, url.username, url.path) == ("169.254.1.3", 5432, "sign", "/sign")
+    assert urllib.parse.unquote(url.password) == "Pw0rd 123"
+    assert env["NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS"] == "169.254.1.3"
+    assert env["NEXT_PRIVATE_SMTP_HOST"] == "mail.muster.de" and env["NEXT_PRIVATE_SMTP_SECURE"] == "false"
+    assert env["NEXT_PRIVATE_SIGNING_LOCAL_FILE_PATH"] == "/opt/havora/seal/cert.p12"
+    assert env["NEXT_PRIVATE_SIGNING_REASON"] == "Elektronisch unterzeichnet – Muster GmbH"
+
+
+def test_env_tsa_off_and_no_relay():
+    env = env_file(render(MODULE / "templates/documenso.env.j2", config({"timestamp_authority": ""}), relay=None))
+    assert env["NEXT_PRIVATE_SIGNING_TIMESTAMP_AUTHORITY"] == ""
+    assert "NEXT_PRIVATE_SMTP_PASSWORD" not in env
+
+
+def test_env_rejects_newline():
+    with pytest.raises(jinja2.UndefinedError):
+        render(MODULE / "templates/documenso.env.j2", config({"signing_reason": "a\nNODE_ENV=dev"}))
+
+
+def test_caddy_public_paths_and_blocked():
+    text = render(MODULE / "templates/proxy.caddy.j2", config())
+    assert "sign.muster.de {" in text and "import havora-public" in text
+    blocked = next(line for line in text.splitlines() if "@sign_off path" in line)
+    for p in ("/api/v1/*", "/api/jobs/*", "/ingest/*", "/api/csc/*", "/api/ai/*"):
+        assert p in blocked
+    public = next(line for line in text.splitlines() if "@sign_public path" in line).split()[2:]
+    assert "/sign/*" in public and "/api/trpc/*" in public
+    # Verwaltung, Anmeldung und API v2 nie öffentlich
+    for p in ("/api/v2/*", "/api/auth/*", "/admin/*", "/t/*", "/o/*", "/settings/*", "/signin"):
+        assert p not in public
+    # 404 als eigener handle-Block vor allen anderen (handle vor respond)
+    assert text.index("handle @sign_off {") < text.index("handle @sign_public {") < text.index("handle {")
+    assert "respond @sign_off" not in text
+    rest = text.split("handle {", 1)[1]
+    assert rest.strip().startswith("import havora-only-internal")
+    assert text.count("header_up X-Forwarded-For {remote_host}") == 2
+
+
+def test_quadlet_rules():
+    text = render(MODULE / "quadlet/havora-sign-documenso.container", config())
+    q = configparser.ConfigParser(strict=False, interpolation=None)
+    q.optionxform = str
+    q.read_string(text)
+    c, s = q["Container"], q["Service"]
+    # Herstellerimage per Digest, kein Spiegel und kein AutoUpdate (ADR 0024/0044)
+    assert c["Image"] == "docker.io/documenso/documenso@sha256:41a69062febc915d1508b87be8c5bbe72ecd3c49232ddcd983490f5f7832f053"
+    assert "AutoUpdate" not in c
+    assert c["PublishPort"].startswith("127.0.0.1:8236:")
+    assert c["Notify"] == "healthy" and c["HealthOnFailure"] == "kill"
+    assert c["ReadOnly"] == "true" and c["DropCapability"] == "all"
+    assert "exec node" in c["Exec"]
+    assert s["Restart"] == "on-failure" and s["RestartSec"] == "10s"
+    assert s["MemoryHigh"] and s["MemoryMax"]
+    assert "AddHost=mail.muster.de:169.254.1.3" in text
+
+
+def test_bridge_and_setup_json():
+    bridge = json.loads(render(MODULE / "templates/bridge.json.j2", config()))
+    assert bridge["documenso_token"].startswith("api_secret-sign_api_token")
+    assert len(bridge["paperless_token"]) == 40
+    assert bridge["paperless_url"] == "https://dms.muster.de" and bridge["listen"] == "127.0.0.1:8237"
+    setup = json.loads(render(MODULE / "templates/setup.json.j2", config()))
+    assert "secret-" not in json.dumps(setup)
+    assert setup["seal"] == {"mode": "pki", "file": None, "passphrase_file": None,
+                             "subject": "Muster GmbH Dokumentensiegel"}
+    assert setup["webhook_url"] == "http://169.254.1.3:8237/hook/documenso"
+
+
+# --- Sichtprüfung -----------------------------------------------------------------
+def word(text, x0, y0, x1, y1):
+    return {"text": text, "x0": x0, "y0": y0, "x1": x1, "y1": y1}
+
+
+def test_covered_text_wrapped_placeholder():
+    """Umbrochener Platzhalter: Abdeckung über zwei Zeilen verdeckt die Überschrift dazwischen."""
+    page = [word("§", 10, 20, 12, 22), word("4", 13, 20, 14, 22), word("Paket.", 15, 20, 22, 22),
+            word("Gewählt:", 23, 20, 32, 22), word("{{checkbox,", 70, 20, 90, 22),
+            word("r1}}", 10, 23, 15, 25), word("§", 10, 30, 12, 32), word("5", 13, 30, 14, 32)]
+    field = {"page": 1, "positionX": 10, "positionY": 20, "width": 80, "height": 5}
+    assert sign_bridge.covered_text([page], [field]) == [(1, "§ 4 Paket. Gewählt:")]
+    # Platzhalter allein in der Zeile: nichts verdeckt
+    ok_field = {"page": 1, "positionX": 70, "positionY": 20, "width": 20, "height": 2}
+    assert sign_bridge.covered_text([page], [ok_field]) == []
+
+
+def test_pdf_words_parses_bbox(monkeypatch):
+    html = ('<doc><page width="200.0" height="100.0"><word xMin="20.0" yMin="10.0" xMax="40.0" yMax="20.0">'
+            'A&amp;B</word></page></doc>')
+
+    def fake_run(cmd, **kw):
+        assert cmd[:2] == ["pdftotext", "-bbox"]
+        return subprocess.CompletedProcess(cmd, 0, html, "")
+    monkeypatch.setattr(sign_bridge.subprocess, "run", fake_run)
+    (page,) = sign_bridge.pdf_words(b"%PDF")
+    assert page == [{"x0": 10.0, "y0": 10.0, "x1": 20.0, "y1": 20.0, "text": "A&B"}]
+
+
+# --- Brücke: Hilfsfunktionen, Warteschlange ---------------------------------------
+def test_parse_external_and_signers():
+    assert sign_bridge.parse_external("havora:kunde=K-0042:vertrag=V-2026-0042") == {
+        "kunde": "K-0042", "vertrag": "V-2026-0042"}
+    assert sign_bridge.parse_external("fremd") == {} and sign_bridge.parse_external(None) == {}
+    text = sign_bridge.signer_text([
+        {"name": "Max", "email": "max@kunde.de", "role": "SIGNER", "signedAt": "2026-11-11T09:30:00.000Z"},
+        {"name": "Buchhaltung", "email": "bh@muster.de", "role": "CC"}], "Europe/Berlin")
+    assert text == "Max <max@kunde.de> (unterschreibt, 11.11.2026 10:30)"
+    assert sign_bridge.local_date("2026-11-11T23:30:00Z", "Europe/Berlin") == "2026-11-12"
+
+
+def test_queue_idempotent_and_backoff(tmp_path):
+    q = sign_bridge.Queue(str(tmp_path / "s"))
+    assert oct(os.stat(tmp_path / "s" / "queue.db").st_mode & 0o777) == "0o600"
+    q.add("envelope_a", "DOCUMENT_COMPLETED", now=100)
+    q.add("envelope_a", "DOCUMENT_COMPLETED", now=101)
+    (row,) = q.due(now=200)
+    q.retry(row[0], row[3], row[4], "Paperless weg", now=200)
+    assert q.due(now=250) == [] and len(q.due(now=261)) == 1
+    q.retry(row[0], row[3], 5, "weg", now=100 + 25 * 3600)
+    assert q.summary()["failed"] == 1
+    # Neuer Webhook für einen gescheiterten Vorgang: wieder offen
+    q.add("envelope_a", "DOCUMENT_COMPLETED", now=100 + 25 * 3600)
+    assert q.summary()["pending"] == 1
+
+
+# --- Webhook-Empfänger -------------------------------------------------------------
+@pytest.fixture
+def server(tmp_path):
+    from http.server import ThreadingHTTPServer
+    conf = {"webhook_secret": "geheim"}
+    q = sign_bridge.Queue(str(tmp_path / "s"))
+    wake = threading.Event()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), sign_bridge.make_handler(conf, q, wake))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}", q, wake
+    srv.shutdown()
+
+
+def post(url, body, secret):
+    req = urllib.request.Request(url + "/hook/documenso", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-Documenso-Secret": secret})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_webhook_secret_queue_and_no_payload_log(server, capsys):
+    url, q, wake = server
+    body = {"event": "DOCUMENT_COMPLETED", "payload": {"id": 7, "envelopeId": "envelope_abc",
+            "recipients": [{"token": "SIGNIER-TOKEN-xyz"}]}}
+    assert post(url, body, "falsch") == 401
+    assert q.summary()["pending"] == 0
+    assert post(url, body, "geheim") == 202
+    assert wake.is_set() and q.summary()["pending"] == 1
+    assert post(url, {"event": "X", "payload": {"envelopeId": "../etc"}}, "geheim") == 400
+    out = capsys.readouterr()
+    assert "SIGNIER-TOKEN" not in out.out + out.err
+    with urllib.request.urlopen(url + "/healthz", timeout=5) as r:
+        assert json.loads(r.read())["pending"] == 1
+
+
+# --- Ablage mit Attrappen ----------------------------------------------------------
+class FakeDocumenso:
+    def __init__(self):
+        self.env = {"id": "envelope_abc", "status": "COMPLETED", "title": "Vertrag V-1 – Kunde",
+                    "externalId": "havora:kunde=K-0042:vertrag=V-1", "completedAt": "2026-11-11T09:30:00Z",
+                    "templateId": 3, "envelopeItems": [{"id": "item_1", "title": "Vertrag"}],
+                    "recipients": [{"name": "Max", "email": "max@kunde.de", "role": "SIGNER",
+                                    "signedAt": "2026-11-11T09:29:00Z"}], "fields": []}
+
+    def envelope(self, eid):
+        return self.env
+
+    def item_pdf(self, item, version):
+        return b"%PDF-signed" if version == "signed" else b"%PDF-original"
+
+    def audit_pdf(self, eid):
+        return b"%PDF-audit"
+
+    def find(self, status):
+        return [self.env] if status == "COMPLETED" else []
+
+
+class FakePaperless:
+    def __init__(self):
+        self.docs, self.notes, self.uploads, self.versions = {}, [], [], []
+        self.drafts = {}
+
+    def by_field(self, name, value):
+        return [{"id": i} for i, d in self.docs.items() if d["fields"].get(name) == value] + \
+            ([{"id": self.drafts[value]}] if name == "Vertragsnummer" and value in self.drafts else [])
+
+    def id_of(self, kind, name):
+        return {"correspondents": {"K-0042": 5}, "tags": {"signiert-elektronisch": 1, "zuordnen": 2,
+                "sichtpruefung-warnung": 3}, "document_types": {"Vertrag": 10, "Prüfprotokoll": 11}}[kind].get(name)
+
+    def one(self, path, **q):
+        return None
+
+    def upload(self, content, filename, title, correspondent, document_type, tags):
+        new = 100 + len(self.docs)
+        self.docs[new] = {"title": title, "type": document_type, "corr": correspondent, "fields": {}, "tags": tags}
+        self.uploads.append(new)
+        return new
+
+    def new_version(self, doc_id, content, filename):
+        self.versions.append(doc_id)
+        self.docs.setdefault(doc_id, {"fields": {}, "tags": []})
+        return doc_id
+
+    def set_fields(self, doc_id, values, add_tags=()):
+        self.docs[doc_id]["fields"].update(values)
+
+    def note(self, doc_id, text):
+        self.notes.append((doc_id, text))
+
+
+def bridge_conf(tmp_path):
+    return {"document_type": "Vertrag", "audit_document_type": "Prüfprotokoll", "timezone": "Europe/Berlin",
+            "visual_check": False, "state_dir": str(tmp_path / "s")}
+
+
+def test_archive_new_document_idempotent(tmp_path):
+    q = sign_bridge.Queue(str(tmp_path / "s"))
+    pl = FakePaperless()
+    b = sign_bridge.Bridge(bridge_conf(tmp_path), q, FakeDocumenso(), pl)
+    with redirect_stdout(io.StringIO()):
+        main = b.archive("envelope_abc")
+    doc = pl.docs[main]
+    assert doc["corr"] == 5 and doc["type"] == 10
+    f = doc["fields"]
+    assert f["Signaturstatus"] == "unterzeichnet" and f["Unterzeichnet am"] == "2026-11-11"
+    assert f["Vertragsnummer"] == "V-1" and f["Signatur-Vorgang"] == "envelope_abc"
+    audit = f["Prüfprotokoll"][0]
+    assert pl.docs[audit]["type"] == 11
+    assert hashlib.sha256(b"%PDF-signed").hexdigest() in pl.notes[0][1]
+    # Zweiter Lauf (Webhook-Wiederholung, Abgleich): nichts Neues
+    n = len(pl.uploads)
+    assert b.archive("envelope_abc") == "schon abgelegt" and len(pl.uploads) == n
+
+
+def test_archive_as_new_version_of_draft(tmp_path):
+    pl = FakePaperless()
+    pl.drafts["V-1"] = 42
+    b = sign_bridge.Bridge(bridge_conf(tmp_path), sign_bridge.Queue(str(tmp_path / "s")), FakeDocumenso(), pl)
+    with redirect_stdout(io.StringIO()):
+        assert b.archive("envelope_abc") == 42
+    assert pl.versions == [42]
+
+
+def test_archive_refuses_unfinished_and_status_events(tmp_path):
+    doc, pl = FakeDocumenso(), FakePaperless()
+    doc.env["status"] = "PENDING"
+    b = sign_bridge.Bridge(bridge_conf(tmp_path), sign_bridge.Queue(str(tmp_path / "s")), doc, pl)
+    with pytest.raises(sign_bridge.BridgeError, match="nicht fertig"):
+        b.archive("envelope_abc")
+    pl.docs[7] = {"fields": {"Signatur-Vorgang": "envelope_abc"}, "tags": []}
+    assert b.process("envelope_abc", "DOCUMENT_REJECTED") == 1
+    assert pl.docs[7]["fields"]["Signaturstatus"] == "abgelehnt"
+
+
+def test_reconcile_enqueues_missing(tmp_path):
+    q = sign_bridge.Queue(str(tmp_path / "s"))
+    pl = FakePaperless()
+    b = sign_bridge.Bridge(bridge_conf(tmp_path), q, FakeDocumenso(), pl)
+    with redirect_stdout(io.StringIO()):
+        found, stuck = b.reconcile()
+    assert found == 1 and stuck == [] and len(pl.uploads) == 2
+    assert q.summary()["done"] == 1
+
+
+# --- Einrichtung (Siegel, Aufrufe) und Status --------------------------------------
+@pytest.mark.skipif(not shutil.which("openssl"), reason="openssl fehlt")
+def test_setup_seal_and_steps(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "bridge.json").write_text(json.dumps({"documenso_token": "api_x", "webhook_secret": "w",
+                                                  "paperless_token": "p" * 40}))
+    conf = json.loads(render(MODULE / "templates/setup.json.j2", config()))
+    conf["home"] = str(home)
+    (tmp_path / "setup.json").write_text(json.dumps(conf))
+    fake = tmp_path / "fake-exec"
+    log = tmp_path / "calls"
+    fake.write_text(f"#!/bin/sh\necho \"$1\" >> {log}\ncat > /dev/null\necho '{{\"changed\": []}}'\n")
+    fake.chmod(0o755)
+    env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
+               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1")
+    done = subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (home / "seal/cert.p12").exists()
+    assert (home / "seal/seal.env").read_text().startswith("NEXT_PRIVATE_SIGNING_PASSPHRASE=")
+    state = json.loads((tmp_path / "st/setup.json").read_text())
+    assert "Muster GmbH Dokumentensiegel" in state["seal"]["subject"] and not state["errors"]
+    assert log.read_text().split() == ["havora-sign-documenso", "havora-dms-paperless"]
+    # Zertifikat: Document Signing, kein CA
+    cert = subprocess.run(["openssl", "pkcs12", "-in", str(home / "seal/cert.p12"), "-nokeys", "-clcerts",
+                           "-passin", "pass:" + (home / "seal/seal.env").read_text().split("=", 1)[1].strip()],
+                          capture_output=True, check=True).stdout
+    text = subprocess.run(["openssl", "x509", "-noout", "-text"], input=cert, capture_output=True,
+                          check=True).stdout.decode()
+    assert "1.3.6.1.5.5.7.3.36" in text or "Document Signing" in text
+    # Zweiter Lauf: Siegel bleibt
+    before = (home / "seal/cert.p12").read_bytes()
+    subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, check=True)
+    assert (home / "seal/cert.p12").read_bytes() == before
+
+
+def test_status_container_down(tmp_path):
+    env = dict(os.environ, HAVORA_SIGN_UNIT_STATE="failed", HAVORA_SIGN_BRIDGE_URL="http://127.0.0.1:9",
+               HAVORA_SIGN_STATE=str(tmp_path))
+    out = subprocess.run([sys.executable, str(MODULE / "bin/status")], env=env, capture_output=True,
+                         text=True).stdout.splitlines()
+    assert out[0].startswith('2 "Elektronische Unterschrift" - Container nicht aktiv')
+    assert out[1].startswith('2 "Unterschrift Ablage" - Brücke nicht erreichbar')
+
+
+def test_texts_have_de_and_en():
+    """Flow-Mappings mit Kommas im Text zerfallen sonst in falsche Schlüssel."""
+    texts = [p["reason"] for e in META["exposure"] for p in e["paths"]]
+    texts += [e[k] for e in META["exposure"] for k in ("label", "reason")]
+    texts += [t[k] for t in META["portal"] for k in ("title", "description")]
+    for text in texts:
+        assert set(text) == {"de", "en"} and all(isinstance(v, str) for v in text.values()), text
+
+
+def test_requires_cpu_x86_64_v3():
+    """Hardware älter als Haswell/Zen nicht unterstützt (Entscheidung 2026-11-12)."""
+    req = META["requires_cpu"]
+    assert req["x86_64"] == "x86-64-v3" and "aarch64" not in req
+    assert set(req["reason"]) == {"de", "en"}
+
+
+@pytest.mark.parametrize("task, want", [
+    ({"status": "SUCCESS", "related_document": "7"}, 7),
+    ({"status": "success", "related_document_ids": [8], "result_data": {"document_id": 8}}, 8),
+    ({"status": "success", "result_data": {"document_id": 9}}, 9),
+    ({"status": "FAILURE", "result": "Not consuming x: It is a duplicate of y (#5)."}, 5),
+])
+def test_paperless_wait_task_formats(monkeypatch, task, want):
+    """Task-API von Paperless 2 (SUCCESS, related_document) und 3 (success, result_data)."""
+    pl = sign_bridge.Paperless({"paperless_url": "https://dms.example.org", "paperless_token": "t"})
+    monkeypatch.setattr(pl, "call", lambda *a, **k: {"results": [task]})
+    assert pl.wait("abc", timeout=5) == want
+

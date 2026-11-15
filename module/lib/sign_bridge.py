@@ -1,0 +1,634 @@
+"""Brücke Documenso → Paperless (havora-sign).
+
+serve      Webhook-Empfänger auf 127.0.0.1:8237 (havora-sign-bridge.service,
+           hv-sign): prüft X-Documenso-Secret, legt das Ereignis in die
+           Warteschlange (SQLite) und antwortet sofort 202; ein Thread
+           arbeitet die Warteschlange ab.
+reconcile  Abgleich (havora-sign-reconcile.timer, stündlich): fertige
+           Vorgänge ohne Ablage nachziehen (verpasste Webhooks: Documenso
+           versucht es nur 4-mal ohne Pause), Warteschlange abarbeiten,
+           hängendes Versiegeln erkennen (alle unterschrieben, Vorgang
+           > 2 h nicht fertig, z. B. Zeitstempeldienst aus).
+
+Grundsätze:
+- Den Inhalt eines Webhooks nie loggen und nicht speichern: Er enthält die
+  Signier-Tokens aller Empfänger. Gespeichert werden nur Vorgangs-ID und
+  Ereignis. Den Zustand glaubt die Brücke nicht dem Webhook, sondern fragt
+  Documenso (API v2).
+- Idempotent: Ablage je Vorgang einmal (Tabelle archived, zusätzlich Suche
+  in Paperless nach dem Feld Signatur-Vorgang).
+- Ablage (Entscheidungen E6–E8): unterschriebenes PDF als Dokumenttyp
+  Vertrag beim Korrespondenten des Kunden (externalId
+  havora:kunde=<Kunde>:vertrag=<Nummer>), als neue Version eines
+  vorhandenen Entwurfs mit gleicher Vertragsnummer, sonst als neues
+  Dokument; Prüfprotokoll als eigenes Dokument, verknüpft über das Feld
+  Prüfprotokoll; Felder Signaturstatus, Unterzeichnet am, Unterzeichner,
+  Signatur-Vorgang, Vertragsnummer, Vorlage/Fassung; Notiz mit SHA-256.
+- Sichtprüfung (E9): Text der Vorlage, der unter einem Feld liegt (also
+  abgedeckt wird), außer dem Platzhalter selbst → Warnung als Notiz, Tag
+  sichtpruefung-warnung und in havora status.
+"""
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
+
+MAX_BODY = 1 << 20
+BACKOFF_MIN, BACKOFF_MAX, GIVE_UP = 60, 6 * 3600, 24 * 3600
+STUCK_AFTER = 2 * 3600
+STATUS_OF = {"DOCUMENT_SENT": "versendet", "DOCUMENT_SIGNED": "teilweise", "DOCUMENT_REJECTED": "abgelehnt",
+             "DOCUMENT_CANCELLED": "storniert", "RECIPIENT_EXPIRED": "abgelaufen"}
+ARCHIVE_EVENTS = ("DOCUMENT_COMPLETED", "RECONCILE")
+EVENTS = set(STATUS_OF) | set(ARCHIVE_EVENTS)
+ROLE = {"SIGNER": "unterschreibt", "APPROVER": "genehmigt", "VIEWER": "liest", "CC": "Kopie",
+        "ASSISTANT": "assistiert"}
+STRING_MAX = 128
+
+
+class BridgeError(Exception):
+    pass
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def load_config(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+# --- Warteschlange ------------------------------------------------------------
+class Queue:
+    def __init__(self, state_dir):
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        path = os.path.join(state_dir, "queue.db")
+        old = os.umask(0o077)
+        try:
+            self.db = sqlite3.connect(path, timeout=30, check_same_thread=False)
+        finally:
+            os.umask(old)
+        os.chmod(path, 0o600)
+        self.lock = threading.Lock()
+        with self.lock, self.db:
+            self.db.execute("""CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY, envelope TEXT NOT NULL, event TEXT NOT NULL,
+                received REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_try REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending', last_error TEXT, UNIQUE(envelope, event))""")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS archived (
+                envelope TEXT PRIMARY KEY, document INTEGER, audit INTEGER, sha256 TEXT, time REAL,
+                warnings TEXT)""")
+            self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+
+    def add(self, envelope, event, now=None):
+        now = now or time.time()
+        with self.lock, self.db:
+            # Gleiches Ereignis noch einmal (Wiederholung von Documenso):
+            # erledigte bleiben erledigt, offene sofort erneut versuchen
+            self.db.execute("""INSERT INTO events (envelope, event, received, next_try) VALUES (?, ?, ?, ?)
+                ON CONFLICT(envelope, event) DO UPDATE SET next_try = MIN(next_try, excluded.next_try),
+                status = CASE status WHEN 'failed' THEN 'pending' ELSE status END""",
+                            (envelope, event, now, now))
+
+    def due(self, now=None):
+        now = now or time.time()
+        with self.lock:
+            return self.db.execute("""SELECT id, envelope, event, received, attempts FROM events
+                WHERE status = 'pending' AND next_try <= ? ORDER BY id""", (now,)).fetchall()
+
+    def done(self, row_id):
+        with self.lock, self.db:
+            self.db.execute("UPDATE events SET status = 'done', last_error = NULL WHERE id = ?", (row_id,))
+
+    def retry(self, row_id, received, attempts, error, now=None):
+        now = now or time.time()
+        delay = min(BACKOFF_MIN * (2 ** attempts), BACKOFF_MAX)
+        status = "failed" if now - received > GIVE_UP else "pending"
+        with self.lock, self.db:
+            self.db.execute("UPDATE events SET attempts = ?, next_try = ?, status = ?, last_error = ? WHERE id = ?",
+                            (attempts + 1, now + delay, status, str(error)[:300], row_id))
+
+    def archived(self, envelope):
+        with self.lock:
+            return self.db.execute("SELECT document, audit, sha256, warnings FROM archived WHERE envelope = ?",
+                                   (envelope,)).fetchone()
+
+    def mark_archived(self, envelope, document, audit, sha256, warnings):
+        with self.lock, self.db:
+            self.db.execute("INSERT OR REPLACE INTO archived VALUES (?, ?, ?, ?, ?, ?)",
+                            (envelope, document, audit, sha256, time.time(), json.dumps(warnings)))
+
+    def set_meta(self, key, value):
+        with self.lock, self.db:
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(value)))
+
+    def summary(self):
+        with self.lock:
+            counts = dict(self.db.execute("SELECT status, COUNT(*) FROM events GROUP BY status").fetchall())
+            failed = [r[0] for r in self.db.execute(
+                "SELECT last_error FROM events WHERE status = 'failed' ORDER BY id DESC LIMIT 3")]
+            # Warnungen der Sichtprüfung der letzten 30 Tage (danach gilt der
+            # Vertrag als angesehen)
+            warn = self.db.execute("SELECT COUNT(*) FROM archived WHERE warnings NOT IN ('[]', 'null') "
+                                   "AND time > ?", (time.time() - 30 * 86400,)).fetchone()[0]
+            meta = {k: json.loads(v) for k, v in self.db.execute("SELECT key, value FROM meta")}
+        return {"pending": counts.get("pending", 0), "failed": counts.get("failed", 0),
+                "done": counts.get("done", 0), "failed_errors": failed, "visual_warnings": warn, **meta}
+
+
+# --- HTTP ---------------------------------------------------------------------
+def request(method, url, headers, data=None, timeout=60, raw=False):
+    req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": "havora-sign", **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            body = r.read()
+    except urllib.error.HTTPError as e:
+        detail = e.read()[:300].decode(errors="replace")
+        raise BridgeError(f"{method} {urllib.parse.urlsplit(url).path}: HTTP {e.code} {detail}") from e
+    except (urllib.error.URLError, OSError) as e:
+        raise BridgeError(f"{method} {urllib.parse.urlsplit(url).path}: {e}") from e
+    if raw:
+        return body
+    return json.loads(body) if body else None
+
+
+def multipart(fields, files):
+    boundary = uuid.uuid4().hex
+    parts = []
+    for name, value in fields:
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+    for name, filename, content in files:
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+                     "Content-Type: application/pdf\r\n\r\n".encode() + content + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+class Documenso:
+    def __init__(self, conf):
+        self.url = conf["documenso_url"].rstrip("/") + "/api/v2"
+        self.headers = {"Authorization": conf["documenso_token"]}
+
+    def get(self, path, raw=False, **query):
+        q = ("?" + urllib.parse.urlencode(query)) if query else ""
+        return request("GET", self.url + path + q, self.headers, raw=raw, timeout=120)
+
+    def envelope(self, envelope_id):
+        return self.get(f"/envelope/{urllib.parse.quote(envelope_id)}")
+
+    def item_pdf(self, item_id, version):
+        return self.get(f"/envelope/item/{urllib.parse.quote(str(item_id))}/download", raw=True, version=version)
+
+    def audit_pdf(self, envelope_id):
+        return self.get(f"/envelope/{urllib.parse.quote(envelope_id)}/audit-log/download", raw=True)
+
+    def find(self, status, max_pages=20):
+        out = []
+        for page in range(1, max_pages + 1):
+            data = self.get("/envelope", type="DOCUMENT", status=status, page=page, perPage=50)
+            items = data.get("data") or []
+            out.extend(items)
+            if page >= (data.get("totalPages") or 1) or not items:
+                break
+        return out
+
+
+class Paperless:
+    def __init__(self, conf):
+        self.url = conf["paperless_url"].rstrip("/") + "/api"
+        self.headers = {"Authorization": f"Token {conf['paperless_token']}", "Accept": "application/json"}
+        self._fields = None
+
+    def call(self, method, path, body=None, **query):
+        q = ("?" + urllib.parse.urlencode(query)) if query else ""
+        data, headers = None, dict(self.headers)
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        return request(method, self.url + path + q, headers, data=data)
+
+    def one(self, path, **query):
+        res = self.call("GET", path, page_size=2, **query).get("results") or []
+        return res[0] if len(res) == 1 else None
+
+    def fields(self):
+        if self._fields is None:
+            res = self.call("GET", "/custom_fields/", page_size=100).get("results") or []
+            self._fields = {f["name"]: f for f in res}
+        return self._fields
+
+    def field_id(self, name):
+        field = self.fields().get(name)
+        if not field:
+            raise BridgeError(f"Paperless: Feld {name!r} fehlt (Einrichtung havora-sign-setup gelaufen?)")
+        return field["id"]
+
+    def field_value(self, name, value):
+        field = self.fields()[name]
+        if field["data_type"] == "select":
+            for opt in (field.get("extra_data") or {}).get("select_options") or []:
+                label = opt["label"] if isinstance(opt, dict) else opt
+                if label == value:
+                    return opt["id"] if isinstance(opt, dict) else label
+            raise BridgeError(f"Paperless: Option {value!r} im Feld {name!r} fehlt")
+        if field["data_type"] == "string" and isinstance(value, str) and len(value) > STRING_MAX:
+            return value[:STRING_MAX - 1] + "…"
+        return value
+
+    def by_field(self, name, value):
+        query = json.dumps([name, "exact", value])
+        return self.call("GET", "/documents/", custom_field_query=query, page_size=5).get("results") or []
+
+    def id_of(self, kind, name):
+        hit = self.one(f"/{kind}/", name__iexact=name)
+        return hit["id"] if hit else None
+
+    def upload(self, content, filename, title, correspondent, document_type, tags):
+        fields = [("title", title)] + [("tags", str(t)) for t in tags]
+        if correspondent:
+            fields.append(("correspondent", str(correspondent)))
+        if document_type:
+            fields.append(("document_type", str(document_type)))
+        body, ctype = multipart(fields, [("document", filename, content)])
+        task = request("POST", self.url + "/documents/post_document/", {**self.headers, "Content-Type": ctype},
+                       data=body, timeout=300)
+        return self.wait(task)
+
+    def wait(self, task, timeout=600):
+        end = time.time() + timeout
+        while time.time() < end:
+            res = self.call("GET", "/tasks/", task_id=task) or []
+            res = res.get("results", []) if isinstance(res, dict) else res
+            if res:
+                t = res[0]
+                # Paperless 2: status SUCCESS, related_document, result (Text);
+                # Paperless 3: status success, related_document_ids,
+                # result_data {"document_id": …}
+                status = (t.get("status") or "").upper()
+                data = t.get("result_data") if isinstance(t.get("result_data"), dict) else {}
+                doc = (t.get("related_document") or (t.get("related_document_ids") or [None])[0]
+                       or data.get("document_id"))
+                if status == "SUCCESS" and doc:
+                    return int(doc)
+                if status == "FAILURE":
+                    text = t.get("result") or data.get("error") or json.dumps(data, ensure_ascii=False)
+                    # Gleiche Datei schon abgelegt (Prüfsumme): vorhandenes nehmen
+                    m = re.search(r"duplicate of .*?#(\d+)", text or "", re.I)
+                    if m:
+                        return int(m.group(1))
+                    if data.get("duplicate_of"):
+                        return int(data["duplicate_of"])
+                    raise BridgeError(f"Paperless: Verarbeitung gescheitert: {(text or '')[:200]}")
+            time.sleep(3)
+        raise BridgeError("Paperless: Verarbeitung dauert zu lange (Task offen)")
+
+    def set_fields(self, doc_id, values, add_tags=()):
+        doc = self.call("GET", f"/documents/{doc_id}/")
+        current = {cf["field"]: cf["value"] for cf in doc.get("custom_fields") or []}
+        for name, value in values.items():
+            current[self.field_id(name)] = self.field_value(name, value)
+        tags = sorted(set(doc.get("tags") or []) | set(add_tags))
+        self.call("PATCH", f"/documents/{doc_id}/",
+                  {"custom_fields": [{"field": k, "value": v} for k, v in current.items()], "tags": tags})
+
+    def note(self, doc_id, text):
+        self.call("POST", f"/documents/{doc_id}/notes/", {"note": text})
+
+    def new_version(self, doc_id, content, filename):
+        """Neue Dateiversion eines Dokuments (Paperless 3, Entscheidung E7); None, wenn nicht möglich."""
+        body, ctype = multipart([], [("document", filename, content)])
+        try:
+            task = request("POST", self.url + f"/documents/{doc_id}/update_version/",
+                           {**self.headers, "Content-Type": ctype}, data=body, timeout=300)
+        except BridgeError as e:
+            if re.search(r"HTTP (404|405)", str(e)):
+                return None
+            raise
+        if isinstance(task, str):
+            self.wait(task)
+        return doc_id
+
+
+# --- Ablage -------------------------------------------------------------------
+def parse_external(external):
+    out = {}
+    for part in (external or "").split(":")[1:] if (external or "").startswith("havora:") else []:
+        key, _, value = part.partition("=")
+        if value:
+            out[key] = value
+    return out
+
+
+def local_date(iso, tz):
+    if not iso:
+        return None
+    dt = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    return dt.astimezone(ZoneInfo(tz)).date().isoformat()
+
+
+def signer_text(recipients, tz):
+    parts = []
+    for r in recipients:
+        if r.get("role") == "CC":
+            continue
+        when = ""
+        if r.get("signedAt"):
+            dt = datetime.datetime.fromisoformat(r["signedAt"].replace("Z", "+00:00")).astimezone(ZoneInfo(tz))
+            when = ", " + dt.strftime("%d.%m.%Y %H:%M")
+        parts.append(f"{r.get('name') or '?'} <{r.get('email')}> ({ROLE.get(r.get('role'), r.get('role'))}{when})")
+    return "; ".join(parts)
+
+
+def safe_name(text):
+    return re.sub(r"[^\w.-]+", "_", text, flags=re.UNICODE).strip("_")[:80] or "vertrag"
+
+
+# --- Sichtprüfung (E9) --------------------------------------------------------
+_PAGE = re.compile(r'<page width="([\d.]+)" height="([\d.]+)">(.*?)</page>', re.S)
+_WORD = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>', re.S)
+
+
+def pdf_words(pdf):
+    """Wörter je Seite mit Rahmen in Prozent der Seite (pdftotext -bbox)."""
+    with tempfile.TemporaryDirectory() as d:
+        src = os.path.join(d, "in.pdf")
+        with open(src, "wb") as f:
+            f.write(pdf)
+        done = subprocess.run(["pdftotext", "-bbox", src, "-"], capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        raise BridgeError(f"pdftotext: {done.stderr.strip()[-200:]}")
+    pages = []
+    for w, h, body in _PAGE.findall(done.stdout):
+        w, h = float(w), float(h)
+        words = []
+        for x0, y0, x1, y1, text in _WORD.findall(body):
+            text = (text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                    .replace("&quot;", '"').replace("&apos;", "'"))
+            words.append({"x0": float(x0) / w * 100, "y0": float(y0) / h * 100, "x1": float(x1) / w * 100,
+                          "y1": float(y1) / h * 100, "text": text})
+        pages.append(words)
+    return pages
+
+
+def mark_placeholders(words):
+    """Wörter innerhalb von {{ … }} (auch über Zeilen) markieren."""
+    inside = False
+    for word in words:
+        start = "{{" in word["text"]
+        word["placeholder"] = inside or start
+        if start:
+            inside = True
+        if "}}" in word["text"]:
+            inside = False
+    return words
+
+
+def covered_text(pages, fields, min_overlap=0.5):
+    """Text der Vorlage unter den Feldern (außer Platzhaltern): Liste (Seite, Text)."""
+    found = []
+    for page_no, words in enumerate(pages, start=1):
+        mark_placeholders(words)
+        rects = [f for f in fields if int(f.get("page") or 0) == page_no]
+        hit = []
+        for word in words:
+            if word["placeholder"] or not word["text"].strip():
+                continue
+            area = max((word["x1"] - word["x0"]) * (word["y1"] - word["y0"]), 1e-9)
+            for f in rects:
+                fx0, fy0 = float(f["positionX"]), float(f["positionY"])
+                fx1, fy1 = fx0 + float(f["width"]), fy0 + float(f["height"])
+                ix = max(0.0, min(word["x1"], fx1) - max(word["x0"], fx0))
+                iy = max(0.0, min(word["y1"], fy1) - max(word["y0"], fy0))
+                if ix * iy / area >= min_overlap:
+                    hit.append(word["text"])
+                    break
+        if hit:
+            found.append((page_no, " ".join(hit)[:200]))
+    return found
+
+
+def visual_check(doc, envelope):
+    """Warnungen der Sichtprüfung für alle PDFs des Vorgangs."""
+    warnings = []
+    fields = envelope.get("fields") or []
+    for item in envelope.get("envelopeItems") or []:
+        own = [f for f in fields if f.get("envelopeItemId") in (None, item["id"])]
+        if not own:
+            continue
+        original = doc.item_pdf(item["id"], "original")
+        for page, text in covered_text(pdf_words(original), own):
+            warnings.append(f"{item.get('title') or 'PDF'}, Seite {page}: verdeckt „{text}“")
+    return warnings
+
+
+# --- Verarbeitung -------------------------------------------------------------
+class Bridge:
+    def __init__(self, conf, queue, documenso=None, paperless=None):
+        self.conf, self.queue = conf, queue
+        self.doc = documenso or Documenso(conf)
+        self.pl = paperless or Paperless(conf)
+
+    def process(self, envelope_id, event):
+        if event in ARCHIVE_EVENTS:
+            return self.archive(envelope_id)
+        status = STATUS_OF.get(event)
+        if not status:
+            return None
+        docs = self.pl.by_field("Signatur-Vorgang", envelope_id)
+        for d in docs:
+            self.pl.set_fields(d["id"], {"Signaturstatus": status})
+        return len(docs)
+
+    def archive(self, envelope_id):
+        if self.queue.archived(envelope_id):
+            return "schon abgelegt"
+        env = self.doc.envelope(envelope_id)
+        if env.get("status") != "COMPLETED":
+            raise BridgeError(f"Vorgang {envelope_id} ist nicht fertig ({env.get('status')})")
+        tz = self.conf.get("timezone") or "Europe/Berlin"
+        ext = parse_external(env.get("externalId"))
+        items = env.get("envelopeItems") or []
+        if not items:
+            raise BridgeError(f"Vorgang {envelope_id} ohne PDF")
+        title = env.get("title") or envelope_id
+        signed = [self.doc.item_pdf(i["id"], "signed") for i in items]
+        audit = self.doc.audit_pdf(envelope_id)
+        digests = [hashlib.sha256(p).hexdigest() for p in signed]
+        warnings = []
+        if self.conf.get("visual_check", True):
+            try:
+                warnings = visual_check(self.doc, env)
+            except BridgeError as e:
+                warnings = [f"Sichtprüfung nicht möglich: {e}"]
+
+        correspondent = None
+        if ext.get("kunde"):
+            correspondent = self.pl.id_of("correspondents", ext["kunde"])
+            if correspondent is None:
+                hit = self.pl.one("/correspondents/", name__istartswith=ext["kunde"] + " ")
+                correspondent = hit["id"] if hit else None
+        tags = [self.pl.id_of("tags", "signiert-elektronisch")]
+        if correspondent is None:
+            tags.append(self.pl.id_of("tags", "zuordnen"))
+        if warnings:
+            tags.append(self.pl.id_of("tags", "sichtpruefung-warnung"))
+        tags = [t for t in tags if t]
+        doc_type = self.pl.id_of("document_types", self.conf["document_type"])
+        audit_type = self.pl.id_of("document_types", self.conf["audit_document_type"])
+
+        # Schon abgelegt (z. B. Zustand verloren): über das Feld finden
+        existing = self.pl.by_field("Signatur-Vorgang", envelope_id)
+        main_id = existing[0]["id"] if existing else None
+        if main_id is None:
+            draft = None
+            if ext.get("vertrag"):
+                drafts = [d for d in self.pl.by_field("Vertragsnummer", ext["vertrag"])]
+                draft = drafts[0]["id"] if len(drafts) == 1 else None
+            fname = safe_name(title) + ".pdf"
+            if draft and len(signed) == 1:
+                main_id = self.pl.new_version(draft, signed[0], fname)
+            if main_id is None:
+                main_id = self.pl.upload(signed[0], fname, title, correspondent, doc_type, tags)
+            for extra, item in zip(signed[1:], items[1:]):
+                self.pl.upload(extra, safe_name(item.get("title") or "anlage") + ".pdf",
+                               f"{title} – {item.get('title') or 'Anlage'}", correspondent, doc_type, tags)
+        audit_id = self.pl.upload(audit, safe_name(title) + "-pruefprotokoll.pdf", f"Prüfprotokoll – {title}",
+                                  correspondent, audit_type, [t for t in tags if t])
+        values = {"Signaturstatus": "unterzeichnet", "Signatur-Vorgang": envelope_id,
+                  "Unterzeichner": signer_text(env.get("recipients") or [], tz),
+                  "Prüfprotokoll": [audit_id]}
+        signed_on = local_date(env.get("completedAt"), tz)
+        if signed_on:
+            values["Unterzeichnet am"] = signed_on
+        if ext.get("vertrag"):
+            values["Vertragsnummer"] = ext["vertrag"]
+        if env.get("templateId") or ext.get("vorlage"):
+            values["Vorlage/Fassung"] = ext.get("vorlage") or f"Vorlage {env.get('templateId')}"
+        self.pl.set_fields(main_id, values, add_tags=tags)
+        self.pl.set_fields(audit_id, {"Signatur-Vorgang": envelope_id}, add_tags=tags)
+        note = (f"Elektronisch unterzeichnet (Havora Sign, Vorgang {envelope_id}). PDF mit Siegel "
+                f"(PAdES); maßgeblich ist das Original. SHA-256: {', '.join(digests)}. "
+                f"Prüfprotokoll: Dokument #{audit_id}.")
+        self.pl.note(main_id, note)
+        if warnings:
+            self.pl.note(main_id, "Sichtprüfung: Unter Feldern lag Text der Vorlage, der im unterschriebenen "
+                         "PDF verdeckt sein kann. Bitte das Original prüfen: " + "; ".join(warnings))
+        self.queue.mark_archived(envelope_id, main_id, audit_id, ",".join(digests), warnings)
+        log(f"abgelegt: Vorgang {envelope_id} → Paperless #{main_id}, Prüfprotokoll #{audit_id}"
+            + (f", {len(warnings)} Warnung(en) der Sichtprüfung" if warnings else ""))
+        return main_id
+
+    def run_due(self):
+        for row_id, envelope, event, received, attempts in self.queue.due():
+            try:
+                self.process(envelope, event)
+                self.queue.done(row_id)
+            except Exception as e:  # noqa: BLE001 – jeder Fehler: später erneut
+                log(f"FEHLER Vorgang {envelope} ({event}): {e}")
+                self.queue.retry(row_id, received, attempts, e)
+
+    def reconcile(self):
+        found = 0
+        for env in self.doc.find("COMPLETED"):
+            eid = env.get("id")
+            if eid and not self.queue.archived(eid):
+                self.queue.add(eid, "RECONCILE")
+                found += 1
+        self.run_due()
+        stuck = []
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for env in self.doc.find("PENDING"):
+            signers = [r for r in env.get("recipients") or [] if r.get("role") in ("SIGNER", "APPROVER")]
+            updated = env.get("updatedAt")
+            if signers and all(r.get("signingStatus") == "SIGNED" for r in signers) and updated:
+                age = now - datetime.datetime.fromisoformat(updated.replace("Z", "+00:00"))
+                if age.total_seconds() > STUCK_AFTER:
+                    stuck.append(env.get("id"))
+        self.queue.set_meta("reconcile", {"time": now.isoformat(timespec="seconds"), "enqueued": found,
+                                          "stuck": stuck})
+        log(f"Abgleich: {found} nachgezogen, {len(stuck)} hängen beim Versiegeln")
+        return found, stuck
+
+
+# --- Webhook-Empfänger --------------------------------------------------------
+def make_handler(conf, queue, wake):
+    secret = conf["webhook_secret"].encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "havora-sign-bridge"
+
+        def log_message(self, fmt, *args):  # nur Pfad und Code, nie Inhalte
+            pass
+
+        def reply(self, code, body=None):
+            data = json.dumps(body or {}).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path == "/healthz":
+                return self.reply(200, queue.summary())
+            return self.reply(404)
+
+        def do_POST(self):
+            if self.path != "/hook/documenso":
+                return self.reply(404)
+            got = (self.headers.get("X-Documenso-Secret") or "").encode()
+            if not hmac.compare_digest(got, secret):
+                log("Webhook abgewiesen: Secret falsch")
+                return self.reply(401)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if not 0 < length <= MAX_BODY:
+                return self.reply(413)
+            try:
+                body = json.loads(self.rfile.read(length))
+                event = body["event"]
+                envelope = body["payload"]["envelopeId"]
+            except (ValueError, KeyError, TypeError):
+                return self.reply(400)
+            if not isinstance(envelope, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", envelope):
+                return self.reply(400)
+            if event in EVENTS:
+                queue.add(envelope, event)
+                log(f"Webhook {event} für Vorgang {envelope}")
+                wake.set()
+            return self.reply(202)
+
+    return Handler
+
+
+def serve(conf):
+    queue = Queue(conf["state_dir"])
+    bridge = Bridge(conf, queue)
+    wake = threading.Event()
+
+    def worker():
+        while True:
+            wake.wait(timeout=30)
+            wake.clear()
+            bridge.run_due()
+
+    threading.Thread(target=worker, daemon=True).start()
+    host, port = conf["listen"].rsplit(":", 1)
+    server = ThreadingHTTPServer((host, int(port)), make_handler(conf, queue, wake))
+    log(f"Brücke lauscht auf {conf['listen']}")
+    server.serve_forever()
