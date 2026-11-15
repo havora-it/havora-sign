@@ -1,3 +1,12 @@
+havora-sign (0.1.1) unstable; urgency=medium
+
+  * SSO: NEXT_PRIVATE_OIDC_PROMPT=consent. Mit bestehender Anmeldung
+    bei Authelia fragt Documenso nicht mehr jedes Mal nach Passwort und
+    TOTP, sondern zeigt nur die Zustimmungsseite (VM-Test 2026-11-15
+    mit sso-probe.py; prompt=none ist unbrauchbar).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 16 Nov 2026 10:00:00 +0100
+
 havora-sign (0.1.0) unstable; urgency=medium
 
   * Erste Fassung: Modul sign (elektronische Unterschrift auf Basis von
