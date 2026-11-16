@@ -56,6 +56,12 @@ EVENTS = set(STATUS_OF) | set(ARCHIVE_EVENTS)
 ROLE = {"SIGNER": "unterschreibt", "APPROVER": "genehmigt", "VIEWER": "liest", "CC": "Kopie",
         "ASSISTANT": "assistiert"}
 STRING_MAX = 128
+# Platzhalter der Vorlage ({{signature, r1}} …, auch über Zeilen umbrochen).
+# Documenso deckt sie im PDF nur weiß ab; der Text bleibt im Textlayer. Im
+# extrahierten Text des signierten PDF liegen die Feldwerte (Name, Datum)
+# oft zwischen den Teilen eines Platzhalters: daher Wort für Wort.
+PLACEHOLDER_ITEM = re.compile(r"^(r\d+|[A-Za-z][\w-]*=\S*?),?$")
+PLACEHOLDER_SPAN = 80  # Wörter, nach denen ein offener Platzhalter als beendet gilt
 
 
 class BridgeError(Exception):
@@ -307,6 +313,20 @@ class Paperless:
     def note(self, doc_id, text):
         self.call("POST", f"/documents/{doc_id}/notes/", {"note": text})
 
+    def with_placeholders(self):
+        """Dokumente mit Feld Signatur-Vorgang, deren Volltext noch {{ enthält."""
+        query = json.dumps(["Signatur-Vorgang", "exists", True])
+        return self.call("GET", "/documents/", custom_field_query=query, content__icontains="{{",
+                         page_size=100, fields="id").get("results") or []
+
+    def strip_placeholders(self, doc_id):
+        """Platzhalter aus dem Volltext (content) entfernen; das PDF bleibt unverändert (Siegel)."""
+        content = self.call("GET", f"/documents/{doc_id}/").get("content") or ""
+        clean, n = strip_placeholders(content)
+        if n:
+            self.call("PATCH", f"/documents/{doc_id}/", {"content": clean})
+        return n
+
     def new_version(self, doc_id, content, filename):
         """Neue Dateiversion eines Dokuments (Paperless 3, Entscheidung E7); None, wenn nicht möglich."""
         body, ctype = multipart([], [("document", filename, content)])
@@ -381,6 +401,45 @@ def pdf_words(pdf):
                           "y1": float(y1) / h * 100, "text": text})
         pages.append(words)
     return pages
+
+
+def strip_placeholders(text):
+    """Text ohne {{ … }}: (Text, Anzahl entfernter Platzhalter).
+
+    Entfernt werden Wörter mit {{ bzw. }} und dazwischen nur die Bestandteile
+    der Platzhalter-Syntax (r1, key=value); andere Wörter dazwischen sind
+    Feldwerte aus dem signierten PDF und bleiben stehen.
+    """
+    out, pos, depth, since, count = [], 0, 0, 0, 0
+    for m in re.finditer(r"\S+", text):
+        gap, tok = text[pos:m.start()], m.group()
+        pos = m.end()
+        keep = tok
+        if "{{" in tok or "}}" in tok:
+            count += tok.count("{{")
+            pre = tok.split("{{", 1)[0] if "{{" in tok else ""
+            post = tok.rsplit("}}", 1)[1] if "}}" in tok else ""
+            if "{{" in tok and "}}" in tok and tok.rfind("{{") > tok.rfind("}}"):
+                post = ""
+            depth = max(depth + tok.count("{{") - tok.count("}}"), 0)
+            keep = pre + post
+            since = 0
+        elif depth and PLACEHOLDER_ITEM.match(tok):
+            keep = ""
+        if depth:
+            since += 1
+            if since > PLACEHOLDER_SPAN:
+                depth = 0
+        if keep:
+            out.append(gap + keep)
+        else:
+            # Abstand vor dem entfernten Wort nur, wenn er einen Zeilenumbruch enthält
+            out.append(gap[gap.rfind("\n"):] if "\n" in gap else "")
+    out.append(text[pos:])
+    clean = "".join(out)
+    if count:
+        clean = re.sub(r"[ \t]+(?=\n)|(?<=\n)[ \t]+", "", clean)
+    return clean, count
 
 
 def mark_placeholders(words):
@@ -502,9 +561,15 @@ class Bridge:
                 main_id = self.pl.new_version(draft, signed[0], fname)
             if main_id is None:
                 main_id = self.pl.upload(signed[0], fname, title, correspondent, doc_type, tags)
-            for extra, item in zip(signed[1:], items[1:]):
-                self.pl.upload(extra, safe_name(item.get("title") or "anlage") + ".pdf",
-                               f"{title} – {item.get('title') or 'Anlage'}", correspondent, doc_type, tags)
+            extra_ids = [self.pl.upload(extra, safe_name(item.get("title") or "anlage") + ".pdf",
+                                        f"{title} – {item.get('title') or 'Anlage'}", correspondent, doc_type, tags)
+                         for extra, item in zip(signed[1:], items[1:])]
+        else:
+            extra_ids = []
+        # Volltext ohne Platzhalter (Suche in Paperless), vor Feldern und Notiz:
+        # bei Wiederholung nach einem Fehler idempotent
+        for doc_id in [main_id] + extra_ids:
+            self.pl.strip_placeholders(doc_id)
         audit_id = self.pl.upload(audit, safe_name(title) + "-pruefprotokoll.pdf", f"Prüfprotokoll – {title}",
                                   correspondent, audit_type, [t for t in tags if t])
         values = {"Signaturstatus": "unterzeichnet", "Signatur-Vorgang": envelope_id,
@@ -548,6 +613,10 @@ class Bridge:
                 self.queue.add(eid, "RECONCILE")
                 found += 1
         self.run_due()
+        # Volltext abgelegter Verträge ohne Platzhalter (auch aus havora-sign
+        # < 0.1.2 oder wenn Paperless den Text später neu gesetzt hat)
+        for d in self.pl.with_placeholders():
+            self.pl.strip_placeholders(d["id"])
         stuck = []
         now = datetime.datetime.now(datetime.timezone.utc)
         for env in self.doc.find("PENDING"):
