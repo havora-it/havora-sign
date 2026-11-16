@@ -52,7 +52,7 @@
             "mode": {
               "enum": ["pki", "file"],
               "default": "pki",
-              "description": "pki: Siegel aus eigener CA, von der Einrichtung erzeugt und vor Ablauf erneuert (Prüfprogramme zeigen „Aussteller nicht vertrauenswürdig“, das Siegel ist trotzdem gültig). file: eigenes PKCS#12 aus sign.seal.file"
+              "description": "pki: Siegel von der Siegel-Zwischen-CA des Servers (havora-pki issue-seal, nur EKU Document Signing), von der Einrichtung geholt und vor Ablauf erneuert (Prüfprogramme zeigen „Aussteller nicht vertrauenswürdig“, das Siegel ist trotzdem gültig). file: eigenes PKCS#12 aus sign.seal.file"
             },
             "file": {
               "type": "string",

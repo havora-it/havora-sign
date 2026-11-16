@@ -60,4 +60,12 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
 | Brücke (hv-sign, 127.0.0.1:8237) und Abgleich (stündlich) | `module/bin/bridge`, `module/lib/sign_bridge.py` |
 | Status | `module/bin/status` |
 
+Siegel (`sign.seal.mode: pki`, Standard): `module/bin/setup` holt es mit `havora-pki issue-seal` (havora-pki ≥ 0.10.0) von der Siegel-Zwischen-CA des Servers (nur EKU Document Signing, von der Root signiert, ADR 0027 Abschnitt 10) nach `<home>/seal-pki` (root) und baut daraus das PKCS#12 mit Kette für Documenso. Solange havora-pki noch keine Siegel-Zwischen-CA hat (Exit 3), endet die Einrichtung mit 75 und versucht es beim nächsten Lauf. Eine eigene Siegel-CA aus 0.1.x (`<home>/seal-ca`) entfernt sie danach.
+
+**Was Prüfprogramme zum Siegel zeigen** (Entscheidung Thorsten 2026-11-16):
+- Adobe Acrobat/Reader und EU DSS werten die EKU Document Signing aus. Ist die Root des Servers dort als vertrauenswürdig eingetragen (Seite „Zertifikat einrichten“), zeigen sie das Siegel als gültig. Ohne Root ist die Signatur gültig, der Aussteller aber „nicht vertrauenswürdig“.
+- NSS-basierte Programme (pdfsig, Thunderbird, Firefox) melden das Zertifikat auch mit importierter Root als unbekannt („Unknown issue with Certificate“). Die Signatur selbst bleibt gültig.
+  - Grund: NSS erkennt Signaturzertifikate nur mit der EKU emailProtection an, und zwar am Siegel und an der ausstellenden CA.
+  - Das ist **bewusst so**: Siegel und Siegel-Zwischen-CA tragen nur Document Signing. Damit kann die Siegel-CA keine S/MIME-Zertifikate ausstellen.
+
 Tests: `sh tests/run-in-container.sh` (nur auf pvebuild bzw. in der CI).

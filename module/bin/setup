@@ -2,11 +2,14 @@
 """Einrichtung von havora-sign (havora-sign-setup.service, root, idempotent).
 
 1. Siegel: PKCS#12 und Passwort unter <home>/seal (cert.p12, seal.env).
-   mode pki: eigene Siegel-CA des Servers (Schlüssel 0600 unter
-   <home>/seal-ca, root, nicht im Container) und ein Siegel-Zertifikat (EKU Document Signing,
-   825 Tage), 60 Tage vor Ablauf erneuert. Übergang, bis havora-pki einen
-   Aussteller für Siegel anbietet (Folgeauftrag). mode file: PKCS#12 und
-   Passwort aus den Dateien der Antwortdatei übernehmen.
+   mode pki: Siegel von der Siegel-Zwischen-CA des Servers über
+   havora-pki issue-seal (havora-pki >= 0.10.0, ADR 0027 Abschnitt 10):
+   seal.key, seal.crt, chain.pem unter <home>/seal-pki (root, 0700, nicht
+   im Container), 825 Tage, 60 Tage vor Ablauf erneuert; daraus das
+   PKCS#12 mit Kette (Siegel-Zwischen-CA, Root). Exit 3 von havora-pki (CA
+   noch nicht eingerichtet): später erneut (75). Eine eigene Siegel-CA
+   früherer Versionen (<home>/seal-ca) wird danach entfernt. mode file:
+   PKCS#12 und Passwort aus den Dateien der Antwortdatei übernehmen.
    Neues Siegel: Documenso neu starten.
 2. Documenso (Container läuft und ist gesund): lib/documenso_setup.mjs per
    podman exec (Organisation, Team, Mitglieder, Claim, Einstellungen,
@@ -30,6 +33,7 @@ import os
 import pwd
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,10 +43,11 @@ STATE = os.environ.get("HAVORA_SIGN_STATE") or "/var/lib/havora-sign"
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
 USER, DMS_USER = "hv-sign", "hv-dms"
 CONTAINER, DMS_CONTAINER = "havora-sign-documenso", "havora-dms-paperless"
-SEAL_DAYS, RENEW_DAYS, CA_DAYS = 825, 60, 3650
-# Document Signing (RFC 9336)
-EKU_DOCSIGN = "1.3.6.1.5.5.7.3.36"
 NOT_READY = 75
+# Siegel aus havora-pki (issue-seal): CA bzw. Siegel-Zwischen-CA noch nicht
+# eingerichtet
+PKI = os.environ.get("HAVORA_PKI_BIN") or "/usr/sbin/havora-pki"
+PKI_NOT_READY = 3
 
 
 class NotReady(Exception):
@@ -107,57 +112,89 @@ def _p12_cert(p12, passphrase):
     return done.stdout
 
 
-def seal_pki(seal_dir, subject, now):
-    """Eigene Siegel-CA und Siegel; True, wenn ein neues Siegel entstand."""
-    # CA außerhalb von seal/ (das ist in den Container eingebunden): Der
-    # Container darf den CA-Schlüssel nicht lesen; root besitzt sie
-    ca_dir = os.path.join(os.path.dirname(seal_dir), "seal-ca")
-    os.makedirs(ca_dir, mode=0o700, exist_ok=True)
-    os.chmod(ca_dir, 0o700)
-    ca_key, ca_crt = os.path.join(ca_dir, "ca.key"), os.path.join(ca_dir, "ca.crt")
-    if not (os.path.exists(ca_key) and os.path.exists(ca_crt)):
-        openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384", "-out", ca_key)
-        os.chmod(ca_key, 0o600)
-        openssl("req", "-x509", "-new", "-key", ca_key, "-sha384", "-days", str(CA_DAYS), "-out", ca_crt,
-                "-subj", f"/CN={subject} CA", "-addext", "basicConstraints=critical,CA:true,pathlen:0",
-                "-addext", "keyUsage=critical,keyCertSign,cRLSign")
-        log("Siegel-CA angelegt")
+def fingerprint(cert_pem):
+    out = openssl("x509", "-noout", "-fingerprint", "-sha256", data=cert_pem).decode().strip()
+    return out.split("=", 1)[1].replace(":", "").lower()
+
+
+def remove_old_ca(home):
+    """Eigene Siegel-CA aus havora-sign 0.1.x: nach dem ersten Siegel aus havora-pki überflüssig."""
+    ca_dir = os.path.join(home, "seal-ca")
+    if not os.path.isdir(ca_dir) or os.path.islink(ca_dir):
+        return
+    for name in ("ca.key", "ca.crt", "ca.srl"):
+        try:
+            os.unlink(os.path.join(ca_dir, name))
+        except FileNotFoundError:
+            pass
+    try:
+        os.rmdir(ca_dir)
+        log("eigene Siegel-CA entfernt (Siegel kommen von havora-pki)")
+    except OSError as e:
+        log(f"eigene Siegel-CA: {ca_dir} nicht leer ({e})")
+
+
+def read_root_file(path):
+    """Datei aus <home>/seal-pki: das Verzeichnis gehört root, hv-sign besitzt das Home darüber und
+    könnte es durch einen Symlink ersetzen; deshalb ohne Symlink-Folge und nur mit Eigentümer root."""
+    st = os.lstat(os.path.dirname(path))
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+        raise RuntimeError(f"{os.path.dirname(path)}: kein Verzeichnis von root")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise RuntimeError(f"{path}: keine Datei")
+        return f.read()
+
+
+def seal_pki(home, seal_dir, subject):
+    """Siegel über havora-pki issue-seal, daraus das PKCS#12; True, wenn ein neues PKCS#12 entstand."""
+    out = os.path.join(home, "seal-pki")
+    try:
+        done = subprocess.run([PKI, "issue-seal", "--cn", subject, "--out", out], capture_output=True, text=True,
+                              timeout=300, cwd="/")
+    except FileNotFoundError as e:
+        raise NotReady(f"havora-pki fehlt ({PKI})") from e
+    if done.returncode == PKI_NOT_READY:
+        raise NotReady(f"havora-pki: {done.stderr.strip()[-300:]}")
+    if done.returncode != 0:
+        raise RuntimeError(f"havora-pki issue-seal ({done.returncode}): {done.stderr.strip()[-400:]}")
+    result = json.loads(done.stdout.strip().splitlines()[-1])
+    files = result["files"]
     p12, env = os.path.join(seal_dir, "cert.p12"), os.path.join(seal_dir, "seal.env")
-    if os.path.exists(p12) and os.path.exists(env):
+    if not result["changed"] and os.path.exists(p12) and os.path.exists(env):
         try:
             passphrase = read_env(env).get("NEXT_PRIVATE_SIGNING_PASSPHRASE", "")
-            cert = _p12_cert(p12, passphrase)
-            if not_after(cert) - now > datetime.timedelta(days=RENEW_DAYS) and subject in openssl(
-                    "x509", "-noout", "-subject", data=cert).decode():
+            if fingerprint(_p12_cert(p12, passphrase)) == result["sha256"]:
+                remove_old_ca(home)
                 return False
         except RuntimeError as e:
-            log(f"Siegel wird neu erzeugt: {e}")
+            log(f"PKCS#12 wird neu gebaut: {e}")
     work = tempfile.mkdtemp(dir=seal_dir, prefix=".neu-")
     try:
-        key, csr, crt, ext = (os.path.join(work, n) for n in ("seal.key", "seal.csr", "seal.crt", "ext.cnf"))
-        openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072", "-out", key)
-        openssl("req", "-new", "-key", key, "-subj", f"/CN={subject}", "-out", csr)
-        with open(ext, "w", encoding="utf-8") as f:
-            f.write("basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature,nonRepudiation\n"
-                    f"extendedKeyUsage={EKU_DOCSIGN}\nsubjectKeyIdentifier=hash\n"
-                    "authorityKeyIdentifier=keyid\n")
-        openssl("x509", "-req", "-in", csr, "-CA", ca_crt, "-CAkey", ca_key, "-CAcreateserial", "-days",
-                str(SEAL_DAYS), "-sha256", "-extfile", ext, "-out", crt)
         passphrase = secrets.token_urlsafe(24)
         envp = dict(os.environ, HAVORA_P12_PASS=passphrase)
-        out = os.path.join(work, "cert.p12")
-        done = subprocess.run(["openssl", "pkcs12", "-export", "-inkey", key, "-in", crt, "-certfile", ca_crt,
-                               "-name", subject, "-out", out, "-passout", "env:HAVORA_P12_PASS"],
-                              capture_output=True, env=envp, timeout=60)
-        if done.returncode != 0:
-            raise RuntimeError(f"PKCS#12: {done.stderr.decode(errors='replace').strip()[-200:]}")
-        with open(out, "rb") as f:
+        tmp = os.path.join(work, "cert.p12")
+        local = {}
+        for name in ("key", "cert", "chain"):
+            local[name] = os.path.join(work, name)
+            fd = os.open(local[name], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(read_root_file(files[name]))
+        made = subprocess.run(["openssl", "pkcs12", "-export", "-inkey", local["key"], "-in", local["cert"],
+                               "-certfile", local["chain"], "-name", subject, "-out", tmp,
+                               "-passout", "env:HAVORA_P12_PASS"], capture_output=True, env=envp, timeout=60)
+        if made.returncode != 0:
+            raise RuntimeError(f"PKCS#12: {made.stderr.decode(errors='replace').strip()[-200:]}")
+        with open(tmp, "rb") as f:
             write_file(p12, f.read())
         write_file(env, f"NEXT_PRIVATE_SIGNING_PASSPHRASE={passphrase}\n")
-        log(f"Siegel erzeugt: CN={subject}, {SEAL_DAYS} Tage")
-        return True
+        log(f"Siegel von havora-pki: CN={subject}, gültig bis {result['not_after'][:10]}"
+            + (f" ({result['reason']})" if result.get("reason") else ""))
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    remove_old_ca(home)
+    return True
 
 
 def seal_file(seal_dir, src, passfile):
@@ -270,20 +307,27 @@ def main():
     os.makedirs(seal_dir, mode=0o700, exist_ok=True)
     owner(seal_dir, USER, 0o700)
     state = {"time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "errors": []}
-    now = datetime.datetime.now(datetime.timezone.utc)
-    seal = conf["seal"]
+    seal, seal_wait = conf["seal"], None
     if seal["mode"] == "file":
         if not seal.get("file") or not seal.get("passphrase_file"):
             raise SystemExit("sign.seal.mode file braucht sign.seal.file und sign.seal.passphrase_file")
         new_seal = seal_file(seal_dir, seal["file"], seal["passphrase_file"])
     else:
-        new_seal = seal_pki(seal_dir, seal["subject"], now)
+        try:
+            new_seal = seal_pki(home, seal_dir, seal["subject"])
+        except NotReady as e:
+            new_seal, seal_wait = False, f"Siegel: {e}"
     for name in ("cert.p12", "seal.env"):
-        owner(os.path.join(seal_dir, name), USER, 0o600)
+        if os.path.exists(os.path.join(seal_dir, name)):
+            owner(os.path.join(seal_dir, name), USER, 0o600)
     state["seal"] = dict(seal_info(seal_dir), mode=seal["mode"])
     if new_seal:
         start_documenso(restart=True)
     code = 0
+    if seal_wait:
+        state["errors"].append(seal_wait)
+        log(seal_wait)
+        code = NOT_READY
     for name, step in (("documenso", documenso), ("paperless", paperless)):
         try:
             state[name] = step(conf, bridge)
