@@ -609,3 +609,33 @@ def test_paperless_wait_task_formats(monkeypatch, task, want):
     monkeypatch.setattr(pl, "call", lambda *a, **k: {"results": [task]})
     assert pl.wait("abc", timeout=5) == want
 
+
+
+def test_reconcile_documenso_startet(tmp_path):
+    """Documenso nicht erreichbar (startet gerade): bridge reconcile warnt und endet mit 0,
+    der nächste Lauf des Timers holt den Abgleich nach; andere Fehler bleiben 1."""
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    conf = {**bridge_conf(tmp_path), "documenso_url": f"http://127.0.0.1:{port}", "documenso_token": "api_x",
+            "paperless_url": f"http://127.0.0.1:{port}", "paperless_token": "p"}
+    with pytest.raises(sign_bridge.Unreachable):
+        sign_bridge.Documenso(conf).get("/envelope")
+    (tmp_path / "bridge.json").write_text(json.dumps(conf))
+    env = {**os.environ, "HAVORA_SIGN_BRIDGE": str(tmp_path / "bridge.json")}
+    done = subprocess.run([sys.executable, str(MODULE / "bin/bridge"), "reconcile"], env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "WARNUNG Abgleich übersprungen, Dienst nicht erreichbar: GET /api/v2/envelope" in done.stderr
+    # 502–504 zählen wie nicht erreichbar, andere HTTP-Fehler nicht
+    for code, error in ((503, sign_bridge.Unreachable), (401, sign_bridge.BridgeError)):
+        exc = urllib.error.HTTPError("http://x/api/v2/envelope", code, "x", {}, io.BytesIO(b""))
+        orig = urllib.request.urlopen
+        urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(exc)
+        try:
+            with pytest.raises(error) as info:
+                sign_bridge.request("GET", "http://x/api/v2/envelope", {})
+        finally:
+            urllib.request.urlopen = orig
+        assert (type(info.value) is sign_bridge.Unreachable) == (code == 503)

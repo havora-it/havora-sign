@@ -36,6 +36,12 @@ def main(argv):
     bridge = sign_bridge.Bridge(conf, sign_bridge.Queue(conf["state_dir"]))
     try:
         bridge.reconcile()
+    except sign_bridge.Unreachable as e:
+        # Documenso bzw. Paperless startet gerade (z. B. nach einem Update):
+        # kein Fehler der Unit, der nächste Lauf des Timers holt es nach.
+        # Fällt ein Dienst länger aus, meldet das sein eigener Status
+        print(f"WARNUNG Abgleich übersprungen, Dienst nicht erreichbar: {e}", file=sys.stderr)
+        return 0
     except sign_bridge.BridgeError as e:
         print(f"FEHLER Abgleich: {e}", file=sys.stderr)
         return 1
