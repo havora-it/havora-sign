@@ -68,6 +68,11 @@ class BridgeError(Exception):
     pass
 
 
+class Unreachable(BridgeError):
+    """Dienst antwortet nicht (Verbindung abgelehnt, Zeitüberschreitung, 502–504),
+    z. B. weil Documenso bzw. Paperless gerade (neu) startet."""
+
+
 def log(msg):
     print(msg, flush=True)
 
@@ -163,9 +168,10 @@ def request(method, url, headers, data=None, timeout=60, raw=False):
             body = r.read()
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode(errors="replace")
-        raise BridgeError(f"{method} {urllib.parse.urlsplit(url).path}: HTTP {e.code} {detail}") from e
+        error = Unreachable if e.code in (502, 503, 504) else BridgeError
+        raise error(f"{method} {urllib.parse.urlsplit(url).path}: HTTP {e.code} {detail}") from e
     except (urllib.error.URLError, OSError) as e:
-        raise BridgeError(f"{method} {urllib.parse.urlsplit(url).path}: {e}") from e
+        raise Unreachable(f"{method} {urllib.parse.urlsplit(url).path}: {e}") from e
     if raw:
         return body
     return json.loads(body) if body else None

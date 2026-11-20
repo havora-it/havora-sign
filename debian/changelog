@@ -1,3 +1,17 @@
+havora-sign (0.1.4) unstable; urgency=medium
+
+  * bridge reconcile: Ist Documenso bzw. Paperless nicht erreichbar
+    (Verbindung abgelehnt, Zeitüberschreitung, HTTP 502–504; z. B. beim
+    Start nach einem Update), endet der Abgleich mit einer Warnung und
+    Exit 0 statt „FEHLER Abgleich … Connection refused“ und einer
+    gescheiterten havora-sign-reconcile.service. Der nächste Lauf des
+    Timers holt ihn nach; einen längeren Ausfall meldet der Status des
+    Containers. Die Einrichtung (bin/setup) war nicht betroffen: Sie
+    prüft vorher, ob die Unit aktiv (gesund) ist, und endet sonst mit 75
+    (systemd wiederholt).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Thu, 19 Nov 2026 21:55:13 +0100
+
 havora-sign (0.1.3) unstable; urgency=medium
 
   * Siegel (sign.seal.mode pki) von havora-pki issue-seal statt einer
