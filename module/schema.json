@@ -17,6 +17,7 @@
       "description": "Elektronische Unterschrift havora-sign auf Basis von Documenso unter sign.<domain.primary> (übersteuerbar mit domain.hostnames.sign). TESTMODUL, nur havora-testing. Einfache elektronische Signatur (EES) mit Siegel und Zeitstempel; keine Rechtsberatung, für Schriftform-Fälle nicht geeignet (Anleitung QES in freehold-docs). Signierseiten öffentlich, Verwaltung nur intern (ADR 0042). Fertig unterschriebene Verträge legt die Brücke im Dokumentenarchiv (havora-dms) ab.",
       "properties": {
         "access": {
+          "description": "Zugriff auf Documenso über AD-Gruppen (Anmeldung per SSO) und zusätzliche Instanz-Admins",
           "type": "object",
           "additionalProperties": false,
           "default": {},
@@ -95,6 +96,7 @@
           "description": "Firmendaten für die Fußzeile (nur mit hide_documenso_footer), z. B. Name und Anschrift. Standard: customer.name"
         },
         "paperless": {
+          "description": "Ablage unterschriebener Dokumente in Paperless-ngx (nur mit havora-dms): Dokumenttypen",
           "type": "object",
           "additionalProperties": false,
           "default": {},

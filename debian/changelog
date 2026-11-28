@@ -1,3 +1,10 @@
+havora-sign (0.1.5) unstable; urgency=medium
+
+  * Schema: 2 Felder ohne description beschrieben (Feldreferenz im
+    Handbuch und havora answers explain; Lückenbericht der Docs-CI).
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 28 Nov 2026 15:30:00 +0100
+
 havora-sign (0.1.4) unstable; urgency=medium
 
   * bridge reconcile: Ist Documenso bzw. Paperless nicht erreichbar
