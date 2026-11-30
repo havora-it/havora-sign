@@ -45,8 +45,13 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
 
 ## Einschalten (Testserver)
 
-1. AD-Gruppe anlegen: `samba-tool group add havora-sign-users` und sich eintragen.
-2. `havora module enable sign` (braucht dms).
+1. `havora module enable sign` (braucht dms).
+2. Die AD-Gruppen aus `sign.access.user_groups` (Standard `havora-sign-users`) legt die Einrichtung
+   (`havora-sign-setup`, ab 0.2.0) an; die Admins der Antwortdatei (`users` mit `admin: true`) kommen
+   einmalig in die erste Gruppe. Weitere Konten per SAMADCON oder `samba-tool group addmembers` aufnehmen.
+   DNS-Pflege mit eingeschränktem deSEC-Token: Den neuen Namen `sign.<domain>` darf der Pflege-Token
+   nicht anlegen; `havora status` meldet das unter „DNS-Pflege“ (havora-core ≥ 0.164.0), dann einmal
+   `havora dns set-token` mit dem Volltoken.
 3. `https://sign.<domain>` intern öffnen, mit „Havora-Anmeldung“ anmelden. Nach
    spätestens 15 min ist das Konto Mitglied der Organisation; Verträge **im Team
    „Verträge“** anlegen (nur dessen Vorgänge lösen die Ablage aus).

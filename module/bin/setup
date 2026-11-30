@@ -17,6 +17,12 @@
 3. Paperless (havora-dms läuft): lib/paperless_setup.py per podman exec im
    Container havora-dms-paperless (Dienstnutzer havora-sign, Token,
    Typen, Tags, Felder, Ansicht).
+4. AD-Gruppen (ab 0.2.0, wie havora-dms sync bzw. havora-meet groups):
+   sign.access.user_groups anlegen, falls sie fehlen (samba-tool über
+   havora-samba-exec); die Admins der Antwortdatei (users mit admin: true)
+   einmalig in die erste Gruppe (je AD-Konto und whenCreated nur einmal,
+   nie entfernen; vermerkt in groups-state.json). Samba noch nicht
+   bereit: 75.
 
 Zustand für havora status in /var/lib/havora-sign/setup.json. Exit 75,
 wenn ein Container noch nicht bereit ist (systemd wiederholt), 1 bei
@@ -24,7 +30,8 @@ Fehlern.
 
 Umgebung für Tests: HAVORA_SIGN_SETUP (Pfad der Einstellungen),
 HAVORA_SIGN_STATE (Zustandsverzeichnis), HAVORA_SIGN_EXEC (Programm statt
-podman exec: <prog> <container> <befehl…>), HAVORA_SIGN_NO_CHOWN.
+podman exec: <prog> <container> <befehl…>), HAVORA_SIGN_NO_CHOWN,
+HAVORA_SAMBA_EXEC (statt /usr/sbin/havora-samba-exec).
 """
 import datetime
 import hashlib
@@ -48,6 +55,8 @@ NOT_READY = 75
 # eingerichtet
 PKI = os.environ.get("HAVORA_PKI_BIN") or "/usr/sbin/havora-pki"
 PKI_NOT_READY = 3
+# Host-Wrapper von havora-identity: samba-tool im Container des DC
+SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC") or "/usr/sbin/havora-samba-exec"
 
 
 class NotReady(Exception):
@@ -290,6 +299,75 @@ def paperless(conf, bridge):
                        {"code": code, "spec": spec}, workdir="/usr/src/paperless/src")
 
 
+# --- AD-Gruppen --------------------------------------------------------------
+
+def samba(*args):
+    try:
+        return subprocess.run([SAMBA_EXEC, "samba-tool", *args], capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise NotReady(f"{SAMBA_EXEC} fehlt (havora-identity)")
+
+
+def _members(group):
+    out = samba("group", "listmembers", group)
+    if out.returncode != 0:
+        raise RuntimeError(f"Mitglieder von {group}: {(out.stderr or out.stdout).strip()[:200]}")
+    return {line.strip().lower() for line in out.stdout.splitlines() if line.strip()}
+
+
+def _created_at(user):
+    """whenCreated des AD-Kontos, None, wenn es (noch) nicht existiert."""
+    out = samba("user", "show", user, "--attributes=whenCreated")
+    if out.returncode != 0:
+        return None
+    for line in out.stdout.splitlines():
+        if line.startswith("whenCreated:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def ad_groups(conf, _bridge=None):
+    """Gruppen aus sign.access.user_groups anlegen; Admins einmalig in die erste."""
+    spec = conf.get("groups") or {}
+    names = spec.get("names") or []
+    if not names:
+        return {"changed": []}
+    if samba("group", "list").returncode != 0:
+        raise NotReady("Samba-DC nicht bereit (samba-tool group list)")
+    changed = []
+    for name in names:
+        if samba("group", "show", name).returncode == 0:
+            continue
+        add = samba("group", "add", name, f"--description={spec['description']}")
+        if add.returncode != 0:
+            raise RuntimeError(f"Gruppe {name}: {(add.stderr or add.stdout).strip()[:200]}")
+        changed.append(f"Gruppe {name}")
+    path = os.path.join(STATE, "groups-state.json")
+    try:
+        done = set(read_json(path).get("answer_users_added", []))
+    except (OSError, ValueError):
+        done = set()
+    group, present = names[0], None
+    for user in spec.get("members") or []:
+        when = _created_at(user)
+        if when is None:
+            continue
+        subj = f"{user.lower()}|{when}"
+        if subj in done:
+            continue
+        if present is None:
+            present = _members(group)
+        if user.lower() not in present:
+            add = samba("group", "addmembers", group, user)
+            if add.returncode != 0:
+                raise RuntimeError(f"{user} in {group}: {(add.stderr or add.stdout).strip()[:200]}")
+            changed.append(f"{user} in {group}")
+        done.add(subj)
+    write_file(path, json.dumps({"answer_users_added": sorted(done)}, indent=2) + "\n", user="root")
+    return {"changed": changed}
+
+
 def start_documenso(restart=False):
     """Documenso (neu) starten, ohne auf healthy zu warten (Notify=healthy)."""
     if os.environ.get("HAVORA_SIGN_EXEC"):
@@ -328,7 +406,7 @@ def main():
         state["errors"].append(seal_wait)
         log(seal_wait)
         code = NOT_READY
-    for name, step in (("documenso", documenso), ("paperless", paperless)):
+    for name, step in (("groups", ad_groups), ("documenso", documenso), ("paperless", paperless)):
         try:
             state[name] = step(conf, bridge)
             log(f"{name}: {', '.join(state[name].get('changed') or []) or 'unverändert'}")

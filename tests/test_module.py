@@ -476,7 +476,8 @@ def test_setup_seal_and_steps(tmp_path):
     for name in ("ca.key", "ca.crt", "ca.srl"):
         (home / "seal-ca" / name).write_text("alt")
     env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
-               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)))
+               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)),
+               **fake_ad(tmp_path))
     done = subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "pki-calls").read_text().split("\n")[0] == \
@@ -507,6 +508,50 @@ def test_setup_seal_and_steps(tmp_path):
     (home / "seal-pki" / "seal.crt").unlink()
     subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, check=True)
     assert (home / "seal/cert.p12").read_bytes() != before
+
+
+def fake_ad(tmp_path, ad=None):
+    """Umgebung für tests/fake_samba_exec (samba-tool gegen ad.json)."""
+    ad = ad or {"groups": {"Domain Users": {"members": []}}, "users": {"admin.anna": "20261130", "bert": "20261130"}}
+    (tmp_path / "ad.json").write_text(json.dumps(ad))
+    return {"HAVORA_SAMBA_EXEC": str(ROOT / "tests/fake_samba_exec"), "FAKE_AD": str(tmp_path / "ad.json")}
+
+
+def test_setup_groups(tmp_path):
+    """Testserver 2026-11-30: ohne havora-sign-users kam niemand in Documenso; die Einrichtung legt sie an
+    und nimmt die Admins der Antwortdatei einmalig auf."""
+    cfg = config()
+    cfg["users"] = [{"username": "admin.anna", "admin": True}, {"username": "bert"}]
+    conf = json.loads(render(MODULE / "templates/setup.json.j2", cfg))
+    assert conf["groups"]["names"] == ["havora-sign-users"] and conf["groups"]["members"] == ["admin.anna"]
+    assert conf["groups"]["description"].startswith("Havora Elektronische Unterschrift: ")
+    assert json.loads(render(MODULE / "templates/setup.json.j2", config()))["groups"]["members"] == []
+    env = dict(os.environ, HAVORA_SIGN_STATE=str(tmp_path / "st"), HAVORA_SIGN_NO_CHOWN="1", **fake_ad(tmp_path))
+    code = ("import json, runpy, sys; s = runpy.run_path(sys.argv[1], run_name='setup');"
+            "print(json.dumps(s['ad_groups'](json.load(open(sys.argv[2])))))")
+    (tmp_path / "conf.json").write_text(json.dumps(conf))
+    (tmp_path / "st").mkdir()
+
+    def run():
+        done = subprocess.run([sys.executable, "-c", code, str(MODULE / "bin/setup"), str(tmp_path / "conf.json")],
+                              env=env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)["changed"]
+    assert run() == ["Gruppe havora-sign-users", "admin.anna in havora-sign-users"]
+    ad = json.loads((tmp_path / "ad.json").read_text())
+    assert ad["groups"]["havora-sign-users"]["members"] == ["admin.anna"]
+    assert "Verträge" in ad["groups"]["havora-sign-users"]["description"]
+    # Herausgenommen bleibt draußen; nichts neu
+    ad["groups"]["havora-sign-users"]["members"] = []
+    (tmp_path / "ad.json").write_text(json.dumps(ad))
+    assert run() == []
+    assert json.loads((tmp_path / "ad.json").read_text())["groups"]["havora-sign-users"]["members"] == []
+    # Samba nicht bereit: NotReady (Exit 75 der Einrichtung)
+    ad["ready"] = False
+    (tmp_path / "ad.json").write_text(json.dumps(ad))
+    done = subprocess.run([sys.executable, "-c", code, str(MODULE / "bin/setup"), str(tmp_path / "conf.json")],
+                          env=env, capture_output=True, text=True)
+    assert "NotReady" in done.stderr and "Samba-DC nicht bereit" in done.stderr
 
 
 def fake_pki(tmp_path):
@@ -564,7 +609,7 @@ def test_setup_seal_waits_for_pki(tmp_path):
     fake.chmod(0o755)
     env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
                HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)),
-               PKI_RC="3")
+               PKI_RC="3", **fake_ad(tmp_path))
     done = subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, text=True)
     assert done.returncode == 75, done.stdout + done.stderr
     assert not (home / "seal/cert.p12").exists()

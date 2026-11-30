@@ -25,7 +25,8 @@
 #   hängendes Versiegeln).
 # - havora-sign-setup.timer (root): Siegel-Zertifikat, Organisation, Team,
 #   API-Token und Webhook in Documenso, Dienstnutzer, Felder und Ansicht in
-#   Paperless; idempotent, alle 15 min und nach apply.
+#   Paperless, AD-Gruppen aus sign.access.user_groups (ab 0.2.0);
+#   idempotent, alle 15 min und nach apply.
 name: sign
 package: havora-sign
 # Zusatzmodul: havora module enable sign
@@ -123,9 +124,12 @@ notices:
     message: >-
       Elektronische Unterschrift (Documenso) ist ein Testmodul (nur
       havora-testing; Lizenzfrage zum EE-Ordner offen, ADR 0044). Die
-      AD-Gruppen aus sign.access.user_groups müssen angelegt sein
-      (samba-tool group add …). Einfache elektronische Signatur: für
-      Schriftform-Fälle nicht geeignet, keine Rechtsberatung
+      AD-Gruppen aus sign.access.user_groups (Standard havora-sign-users)
+      legt havora-sign-setup an; die Admins der Antwortdatei kommen
+      einmalig in die erste Gruppe. Wer außerdem Verträge versenden soll,
+      dort aufnehmen (SAMADCON oder samba-tool group addmembers). Einfache
+      elektronische Signatur: für Schriftform-Fälle nicht geeignet, keine
+      Rechtsberatung
   - when: "smtp() is none"
     path: smtp
     message: >-

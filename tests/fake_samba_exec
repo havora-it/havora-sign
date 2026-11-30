@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+"""Ersatz für havora-samba-exec in den Tests: samba-tool group/user gegen FAKE_AD (JSON)."""
+import json
+import os
+import sys
+
+path = os.environ["FAKE_AD"]
+with open(path) as f:
+    ad = json.load(f)
+args = sys.argv[1:]
+assert args[0] == "samba-tool", args
+cmd = args[1:]
+ad.setdefault("calls", []).append(cmd)
+rc = 0
+if not ad.get("ready", True):
+    rc = 1
+elif cmd[:2] == ["group", "list"]:
+    print("\n".join(ad["groups"]))
+elif cmd[:2] == ["group", "show"]:
+    rc = 0 if cmd[2] in ad["groups"] else 1
+elif cmd[:2] == ["group", "add"]:
+    ad["groups"][cmd[2]] = {"description": cmd[3].split("=", 1)[1], "members": []}
+elif cmd[:2] == ["group", "listmembers"]:
+    if cmd[2] in ad["groups"]:
+        print("\n".join(ad["groups"][cmd[2]]["members"]))
+    else:
+        rc = 1
+elif cmd[:2] == ["group", "addmembers"]:
+    ad["groups"][cmd[2]]["members"].append(cmd[3])
+elif cmd[:2] == ["user", "show"]:
+    if cmd[2] in ad["users"]:
+        print(f"dn: CN={cmd[2]}\nwhenCreated: {ad['users'][cmd[2]]}")
+    else:
+        rc = 1
+else:
+    rc = 2
+with open(path, "w") as f:
+    json.dump(ad, f)
+sys.exit(rc)

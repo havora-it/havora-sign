@@ -2,6 +2,11 @@
     liest bin/setup aus bridge.json im Home von hv-sign. -#}
 {%- set sign = config.sign -%}
 {%- set org = sign.organisation_name | default(config.customer.name) -%}
+{#- AD-Gruppen (Schritt 4 von bin/setup): Admins der Antwortdatei (users mit
+    admin: true) kommen einmalig in die erste Gruppe, wie die Admin-Gruppe
+    von havora-dms -#}
+{%- set admins = (config.users | default([])) | selectattr('admin', 'defined') | selectattr('admin')
+                 | map(attribute='username') | list -%}
 {{ {"home": home,
     "domain": config.domain.primary,
     "organisation_name": org,
@@ -16,4 +21,7 @@
              "passphrase_file": sign.seal.passphrase_file | default(none),
              "subject": sign.seal.subject | default(org ~ " Dokumentensiegel")},
     "paperless": {"document_type": sign.paperless.document_type,
-                  "audit_document_type": sign.paperless.audit_document_type}} | tojson(indent=2) }}
+                  "audit_document_type": sign.paperless.audit_document_type},
+    "groups": {"names": sign.access.user_groups,
+               "description": "Havora Elektronische Unterschrift: darf Verträge zum Unterschreiben versenden",
+               "members": admins}} | tojson(indent=2) }}

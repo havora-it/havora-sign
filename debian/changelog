@@ -1,3 +1,17 @@
+havora-sign (0.2.0) unstable; urgency=medium
+
+  * AD-Gruppen ohne Handschritt (Testserver 2026-11-30: ohne
+    havora-sign-users hatte niemand Zugang zu Documenso): Die Einrichtung
+    (havora-sign-setup, root, alle 15 min und nach apply) legt
+    sign.access.user_groups an, falls sie fehlen (samba-tool über
+    havora-samba-exec, Beschreibung deutsch), und nimmt die Admins der
+    Antwortdatei (users mit admin: true) einmalig in die erste Gruppe auf
+    (wie havora-dms und havora-meet; herausgenommene Konten bleiben
+    draußen). Samba noch nicht bereit: Exit 75, systemd wiederholt.
+    Hinweis in havora status und README entsprechend.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 30 Nov 2026 10:00:00 +0100
+
 havora-sign (0.1.5) unstable; urgency=medium
 
   * Schema: 2 Felder ohne description beschrieben (Feldreferenz im
