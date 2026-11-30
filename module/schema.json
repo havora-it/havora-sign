@@ -30,11 +30,11 @@
               "description": "Mitglieder dürfen sich per SSO anmelden, Vorlagen anlegen und Verträge versenden. Die Einrichtung nimmt jedes Konto in die gemeinsame Organisation auf. Für Unterzeichner braucht es kein Konto"
             },
             "admins": {
-              "type": "array",
+              "type": ["array", "null"],
               "items": {"type": "string", "format": "email", "minLength": 3},
               "uniqueItems": true,
-              "default": [],
-              "description": "Mailadressen von Konten, die zusätzlich Instanz-Admin von Documenso werden (Seite /admin). Leer: niemand; Einstellungen setzt ohnehin die Einrichtung"
+              "default": null,
+              "description": "Mailadressen von Konten, die Instanz-Admin von Documenso werden (Seite /admin). Nicht gesetzt: die Admins der Antwortdatei (users mit admin: true, deren Mailadresse); leere Liste: niemand. Einstellungen setzt ohnehin die Einrichtung"
             }
           }
         },

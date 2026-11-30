@@ -211,6 +211,27 @@ def test_bridge_and_setup_json():
     assert setup["webhook_url"] == "http://169.254.1.3:8237/hook/documenso"
 
 
+USERS = [{"username": "anna", "email": "anna@muster.de", "admin": True},
+         {"username": "bert", "email": "bert@muster.de", "admin": False},
+         {"username": "carl", "email": "c.chef@muster.de", "admin": True},
+         {"username": "dora", "email": "dora@muster.de"}]
+
+
+@pytest.mark.parametrize("admins,users,want", [
+    (None, USERS, ["anna@muster.de", "c.chef@muster.de"]),   # Standard: Admins der Antwortdatei
+    (None, None, []),
+    ([], USERS, []),                                          # ausdrücklich niemand
+    (["x@muster.de"], USERS, ["x@muster.de"]),                # nur die genannten
+])
+def test_setup_admins_default_from_answer_file(admins, users, want):
+    assert config()["sign"]["access"]["admins"] is None
+    cfg = config({"access": {"admins": admins}} if admins is not None else None)
+    jsonschema.validate({"sign": cfg["sign"]}, SCHEMA)
+    if users is not None:
+        cfg["users"] = users
+    assert json.loads(render(MODULE / "templates/setup.json.j2", cfg))["admins"] == want
+
+
 # --- Sichtprüfung -----------------------------------------------------------------
 def word(text, x0, y0, x1, y1):
     return {"text": text, "x0": x0, "y0": y0, "x1": x1, "y1": y1}

@@ -5,6 +5,9 @@ havora-sign (0.2.0) unstable; urgency=medium
     OU=Groups,OU=Havora an (Kennzeichen havora:sign) und nimmt die Admins
     der Antwortdatei einmalig in die erste auf. Kein samba-tool group add
     mehr im Hinweis.
+  * Instanz-Admins von Documenso: Ohne sign.access.admins (neuer Standard
+    null) gelten die Admins der Antwortdatei (users mit admin: true, ihre
+    Mailadresse); eine leere Liste heißt wie bisher niemand.
   * Depends: havora-core (>= 0.165.0), havora-identity (>= 0.55.0).
 
  -- Thorsten Spille <thorsten.spille@gmail.com>  Mon, 30 Nov 2026 13:24:26 +0100

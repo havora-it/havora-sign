@@ -54,6 +54,8 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
 3. `https://sign.<domain>` intern öffnen, mit „Havora-Anmeldung“ anmelden. Nach
    spätestens 15 min ist das Konto Mitglied der Organisation; Verträge **im Team
    „Verträge“** anlegen (nur dessen Vorgänge lösen die Ablage aus).
+   Instanz-Admin von Documenso (`/admin`) werden die Admins der Antwortdatei,
+   solange `sign.access.admins` nicht gesetzt ist (`[]`: niemand).
 
 ## Aufbau
 
