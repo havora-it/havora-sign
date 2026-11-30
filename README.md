@@ -45,7 +45,11 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
 
 ## Einschalten (Testserver)
 
-1. AD-Gruppe anlegen: `samba-tool group add havora-sign-users` und sich eintragen.
+1. Nichts von Hand im AD: Die Gruppen aus `sign.access.user_groups` (Standard
+   `havora-sign-users`) deklariert das Modul unter `directory` in `module.yaml`
+   (ADR 0052); havora-identity legt sie beim apply in `OU=Groups,OU=Havora` an
+   und nimmt die Admins der Antwortdatei (`users` mit `admin: true`) einmalig
+   in die erste auf. Weitere Konten per SAMADCON eintragen.
 2. `havora module enable sign` (braucht dms).
 3. `https://sign.<domain>` intern öffnen, mit „Havora-Anmeldung“ anmelden. Nach
    spätestens 15 min ist das Konto Mitglied der Organisation; Verträge **im Team

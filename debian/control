@@ -15,8 +15,9 @@ Architecture: all
 # Policy-Ausnahme für das Documenso-Image ab havora-core 0.136.0,
 # Claims in Authelia ab havora-identity 0.52.0; Ablage in Paperless
 # (havora-dms, Container havora-dms-paperless); pdftotext für die
-# Sichtprüfung, openssl für das Siegel
-Depends: havora-core (>= 0.136.0), havora-identity (>= 0.52.0), havora-host (>= 0.136.0),
+# Sichtprüfung, openssl für das Siegel. Abschnitt directory (AD-Gruppen,
+# ADR 0052) ab havora-core 0.165.0, angelegt von havora-identity ab 0.55.0
+Depends: havora-core (>= 0.165.0), havora-identity (>= 0.55.0), havora-host (>= 0.136.0),
  havora-postgres (>= 0.4.0), havora-dms (>= 0.7.0), havora-pki (>= 0.10.0), openssl, podman, poppler-utils, python3,
  ${misc:Depends}
 # Nur havora-testing: freehold-ci publish (check.sh) veröffentlicht ein

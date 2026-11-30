@@ -113,6 +113,18 @@ def test_module_contract():
                                    "havora-sign-setup.timer"}
 
 
+def test_directory_groups():
+    """AD-Gruppen nur deklariert (ADR 0052), havora-identity legt sie an."""
+    (group,) = META["directory"]["groups"]
+    assert group["name"] == {"config": "sign.access.user_groups"}
+    assert group["kind"] == "access" and group["initial_members"] == "admins"
+    assert group["description"].startswith("Havora: ")
+    # Dieselbe Liste lässt Authelia herein
+    assert META["oidc_clients"][0]["allowed_groups"] == "config." + group["name"]["config"]
+    text = (MODULE / "module.yaml").read_text() + (ROOT / "README.md").read_text()
+    assert "samba-tool group add" not in text
+
+
 def test_env_no_telemetry_sso_only():
     env = env_file(render(MODULE / "templates/documenso.env.j2", config()))
     # Keine Verbindungen nach außen außer TSA (Spike)
