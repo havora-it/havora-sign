@@ -39,6 +39,17 @@ datasets:
 # identity: Authelia (SSO); proxy: sign.<domain>; db: PostgreSQL; dms:
 # Ablage in Paperless (Brücke); pki: Siegel (havora-pki issue-seal, Basismodul)
 requires: [host, identity, proxy, db, dms, pki]
+# AD-Gruppen (ADR 0052, havora-core >= 0.165.0): legt havora-identity an
+# (Zugangsgruppen in OU=Groups,OU=Havora, Kennzeichen havora:sign), kein
+# eigener AD-Code und kein Handschritt mehr. Die Admins der Antwortdatei
+# (users[].admin) kommen einmalig in die erste Gruppe der Liste, sonst
+# ließe Authelia niemanden herein. Gelöscht wird nie, auch nicht bei purge
+directory:
+  groups:
+    - name: {config: sign.access.user_groups}
+      kind: access
+      description: "Havora: Zugang zur elektronischen Unterschrift (havora-sign)"
+      initial_members: admins
 # Documenso (amd64) ist für x86-64-v3 gebaut: Skia und sharp enden auf
 # älteren CPUs mit invalid opcode (VM-E2E 2026-11-12). Hardware älter als
 # Haswell/Zen wird nicht unterstützt (Entscheidung Thorsten 2026-11-12);
@@ -123,9 +134,11 @@ notices:
     message: >-
       Elektronische Unterschrift (Documenso) ist ein Testmodul (nur
       havora-testing; Lizenzfrage zum EE-Ordner offen, ADR 0044). Die
-      AD-Gruppen aus sign.access.user_groups müssen angelegt sein
-      (samba-tool group add …). Einfache elektronische Signatur: für
-      Schriftform-Fälle nicht geeignet, keine Rechtsberatung
+      AD-Gruppen aus sign.access.user_groups legt havora-identity an
+      (OU=Groups,OU=Havora); die Admins der Antwortdatei kommen einmalig
+      in die erste. Weitere Konten per SAMADCON aufnehmen. Einfache
+      elektronische Signatur: für Schriftform-Fälle nicht geeignet, keine
+      Rechtsberatung
   - when: "smtp() is none"
     path: smtp
     message: >-

@@ -113,6 +113,18 @@ def test_module_contract():
                                    "havora-sign-setup.timer"}
 
 
+def test_directory_groups():
+    """AD-Gruppen nur deklariert (ADR 0052), havora-identity legt sie an."""
+    (group,) = META["directory"]["groups"]
+    assert group["name"] == {"config": "sign.access.user_groups"}
+    assert group["kind"] == "access" and group["initial_members"] == "admins"
+    assert group["description"].startswith("Havora: ")
+    # Dieselbe Liste lässt Authelia herein
+    assert META["oidc_clients"][0]["allowed_groups"] == "config." + group["name"]["config"]
+    text = (MODULE / "module.yaml").read_text() + (ROOT / "README.md").read_text()
+    assert "samba-tool group add" not in text
+
+
 def test_env_no_telemetry_sso_only():
     env = env_file(render(MODULE / "templates/documenso.env.j2", config()))
     # Keine Verbindungen nach außen außer TSA (Spike)
@@ -197,6 +209,27 @@ def test_bridge_and_setup_json():
     assert setup["seal"] == {"mode": "pki", "file": None, "passphrase_file": None,
                              "subject": "Muster GmbH Dokumentensiegel"}
     assert setup["webhook_url"] == "http://169.254.1.3:8237/hook/documenso"
+
+
+USERS = [{"username": "anna", "email": "anna@muster.de", "admin": True},
+         {"username": "bert", "email": "bert@muster.de", "admin": False},
+         {"username": "carl", "email": "c.chef@muster.de", "admin": True},
+         {"username": "dora", "email": "dora@muster.de"}]
+
+
+@pytest.mark.parametrize("admins,users,want", [
+    (None, USERS, ["anna@muster.de", "c.chef@muster.de"]),   # Standard: Admins der Antwortdatei
+    (None, None, []),
+    ([], USERS, []),                                          # ausdrücklich niemand
+    (["x@muster.de"], USERS, ["x@muster.de"]),                # nur die genannten
+])
+def test_setup_admins_default_from_answer_file(admins, users, want):
+    assert config()["sign"]["access"]["admins"] is None
+    cfg = config({"access": {"admins": admins}} if admins is not None else None)
+    jsonschema.validate({"sign": cfg["sign"]}, SCHEMA)
+    if users is not None:
+        cfg["users"] = users
+    assert json.loads(render(MODULE / "templates/setup.json.j2", cfg))["admins"] == want
 
 
 # --- Sichtprüfung -----------------------------------------------------------------
