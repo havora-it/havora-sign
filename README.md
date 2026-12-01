@@ -46,16 +46,37 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
 ## Einschalten (Testserver)
 
 1. Nichts von Hand im AD: Die Gruppen aus `sign.access.user_groups` (Standard
-   `havora-sign-users`) deklariert das Modul unter `directory` in `module.yaml`
-   (ADR 0052); havora-identity legt sie beim apply in `OU=Groups,OU=Havora` an
-   und nimmt die Admins der Antwortdatei (`users` mit `admin: true`) einmalig
-   in die erste auf. Weitere Konten per SAMADCON eintragen.
+   `havora-sign-users`) und `sign.access.admin_groups` (Standard
+   `havora-sign-admins`) deklariert das Modul unter `directory` in
+   `module.yaml` (ADR 0052); havora-identity legt sie beim apply in
+   `OU=Groups,OU=Havora` an und nimmt die Admins der Antwortdatei (`users` mit
+   `admin: true`) einmalig in die jeweils erste auf. Weitere Konten per
+   SAMADCON eintragen.
 2. `havora module enable sign` (braucht dms).
 3. `https://sign.<domain>` intern öffnen, mit „Havora-Anmeldung“ anmelden. Nach
    spätestens 15 min ist das Konto Mitglied der Organisation; Verträge **im Team
    „Verträge“** anlegen (nur dessen Vorgänge lösen die Ablage aus).
-   Instanz-Admin von Documenso (`/admin`) werden die Admins der Antwortdatei,
-   solange `sign.access.admins` nicht gesetzt ist (`[]`: niemand).
+
+### Instanz-Admins (`/admin`)
+
+Instanz-Admin von Documenso ist, wer Mitglied einer Gruppe aus
+`sign.access.admin_groups` ist (auch über verschachtelte Gruppen; nur aktive
+AD-Konten mit Mailadresse), dazu die Mailadressen aus `sign.access.admins`
+(feste Liste, Standard leer). Anmelden dürfen sich die Mitglieder beider
+Gruppenlisten.
+
+- Start: die Admins der Antwortdatei (einmalig in `havora-sign-admins`, auch auf
+  Bestandsservern beim ersten apply mit 0.3.0).
+- Delegieren: Ein Admin nimmt per SAMADCON weitere Konten in
+  `havora-sign-admins` auf; Entfernen nimmt die Rolle wieder weg.
+- Die Einrichtung (`havora-sign-setup.timer`, alle 15 min und nach apply) liest
+  die Mitglieder per `ldbsearch` über `havora-samba-exec` und setzt die Rolle
+  ADMIN genau auf diese Konten. Ein Konto gibt es in Documenso erst nach der
+  ersten Anmeldung; die Rolle folgt beim nächsten Lauf.
+- Ist das AD nicht lesbar, bleiben die Rollen unverändert; der Fehler steht im
+  Zustand (`/var/lib/havora-sign/setup.json`, `havora status`).
+- Die Rolle in der Oberfläche von Documenso zu ändern hält nicht: Der nächste
+  Lauf stellt den Stand aus dem AD wieder her.
 
 ## Aufbau
 

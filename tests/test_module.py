@@ -115,12 +115,19 @@ def test_module_contract():
 
 def test_directory_groups():
     """AD-Gruppen nur deklariert (ADR 0052), havora-identity legt sie an."""
-    (group,) = META["directory"]["groups"]
-    assert group["name"] == {"config": "sign.access.user_groups"}
-    assert group["kind"] == "access" and group["initial_members"] == "admins"
-    assert group["description"].startswith("Havora: ")
-    # Dieselbe Liste lässt Authelia herein
-    assert META["oidc_clients"][0]["allowed_groups"] == "config." + group["name"]["config"]
+    users, admins = META["directory"]["groups"]
+    assert users["name"] == {"config": "sign.access.user_groups"}
+    assert admins["name"] == {"config": "sign.access.admin_groups"}
+    for group in (users, admins):
+        assert group["kind"] == "access" and group["initial_members"] == "admins"
+        assert group["description"].startswith("Havora: ")
+    assert admins["description"] == "Havora: Instanz-Admins der elektronischen Unterschrift (havora-sign)"
+    assert config()["sign"]["access"]["admin_groups"] == ["havora-sign-admins"]
+    # Authelia lässt Mitglieder beider Listen herein
+    expr = META["oidc_clients"][0]["allowed_groups"]
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    cfg = config({"access": {"user_groups": ["u1", "u2"], "admin_groups": ["a1"]}})
+    assert env.compile_expression(expr)(config=cfg) == ["u1", "u2", "a1"]
     text = (MODULE / "module.yaml").read_text() + (ROOT / "README.md").read_text()
     assert "samba-tool group add" not in text
 
@@ -212,24 +219,135 @@ def test_bridge_and_setup_json():
 
 
 USERS = [{"username": "anna", "email": "anna@muster.de", "admin": True},
-         {"username": "bert", "email": "bert@muster.de", "admin": False},
-         {"username": "carl", "email": "c.chef@muster.de", "admin": True},
-         {"username": "dora", "email": "dora@muster.de"}]
+         {"username": "bert", "email": "bert@muster.de", "admin": False}]
 
 
-@pytest.mark.parametrize("admins,users,want", [
-    (None, USERS, ["anna@muster.de", "c.chef@muster.de"]),   # Standard: Admins der Antwortdatei
-    (None, None, []),
-    ([], USERS, []),                                          # ausdrücklich niemand
-    (["x@muster.de"], USERS, ["x@muster.de"]),                # nur die genannten
+@pytest.mark.parametrize("access,want_admins,want_groups", [
+    (None, [], ["havora-sign-admins"]),                       # Standard: nur die Gruppe
+    ({"admins": []}, [], ["havora-sign-admins"]),
+    ({"admins": ["x@muster.de"]}, ["x@muster.de"], ["havora-sign-admins"]),   # zusätzlich fest
+    ({"admin_groups": []}, [], []),
+    ({"admin_groups": ["a", "b"]}, [], ["a", "b"]),
 ])
-def test_setup_admins_default_from_answer_file(admins, users, want):
+def test_setup_admins_and_groups(access, want_admins, want_groups):
+    """Die Admins der Antwortdatei kommen nur noch über initial_members in die Gruppe."""
     assert config()["sign"]["access"]["admins"] is None
-    cfg = config({"access": {"admins": admins}} if admins is not None else None)
+    cfg = config({"access": access} if access else None)
     jsonschema.validate({"sign": cfg["sign"]}, SCHEMA)
-    if users is not None:
-        cfg["users"] = users
-    assert json.loads(render(MODULE / "templates/setup.json.j2", cfg))["admins"] == want
+    cfg["users"] = USERS
+    setup = json.loads(render(MODULE / "templates/setup.json.j2", cfg))
+    assert setup["admins"] == want_admins and setup["admin_groups"] == want_groups
+
+
+# --- Instanz-Admins aus dem AD (bin/setup) -----------------------------------------
+# ldbsearch-Ausgabe des Fakes: Gruppen bzw. Mitglieder
+GROUPS_LDIF = """# record 1
+dn: CN=havora-sign-admins,OU=Groups,OU=Havora,DC=ad,DC=muster,DC=de
+sAMAccountName: havora-sign-admins
+
+# returned 1 records
+"""
+MEMBERS_LDIF = """# record 1
+dn: CN=Anna,OU=Users,OU=Havora,DC=ad,DC=muster,DC=de
+mail: Anna@Muster.de
+userAccountControl: 512
+
+# record 2
+dn: CN=Gesperrt,OU=Users,OU=Havora,DC=ad,DC=muster,DC=de
+mail: weg@muster.de
+userAccountControl: 514
+
+# record 3
+dn: CN=Ohne Mail,OU=Users,OU=Havora,DC=ad,DC=muster,DC=de
+userAccountControl: 512
+
+# record 4
+dn:: Q049SsO8cmdlbixPVT1Vc2VycyxPVT1IYXZvcmEsREM9YWQsREM9bXVzdGVyLERDPWRl
+mail:: asO8cmdlbkBtdXN0ZXIuZGU=
+userAccountControl: 66048
+"""
+
+
+def fake_samba(tmp_path, rc=0):
+    """havora-samba-exec: ldbsearch -H <sam> <filter> <attr…>; Aufrufe in samba-calls."""
+    (tmp_path / "groups.ldif").write_text(GROUPS_LDIF)
+    (tmp_path / "members.ldif").write_text(MEMBERS_LDIF)
+    script = tmp_path / "fake-samba"
+    script.write_text(f"""#!/bin/sh
+printf '%s\\n' "$4" >> {tmp_path}/samba-calls
+[ {rc} -eq 0 ] || {{ echo "DC nicht erreichbar" >&2; exit {rc}; }}
+case "$4" in
+  *objectClass=group*) cat {tmp_path}/groups.ldif ;;
+  *) cat {tmp_path}/members.ldif ;;
+esac
+""")
+    script.chmod(0o755)
+    return script
+
+
+def run_setup(tmp_path, access=None, samba_rc=0):
+    """bin/setup mit Fakes; (Ergebnis, Eingaben an Documenso, Zustand)."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    (home / "bridge.json").write_text(json.dumps({"documenso_token": "api_x", "webhook_secret": "w",
+                                                  "paperless_token": "p" * 40}))
+    conf = json.loads(render(MODULE / "templates/setup.json.j2", config({"access": access} if access else None)))
+    conf["home"] = str(home)
+    (tmp_path / "setup.json").write_text(json.dumps(conf))
+    fake = tmp_path / "fake-exec"
+    fake.write_text(f"#!/bin/sh\n[ \"$1\" = havora-sign-documenso ] && cat > {tmp_path}/documenso-spec "
+                    f"|| cat > /dev/null\necho '{{\"changed\": []}}'\n")
+    fake.chmod(0o755)
+    env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
+               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)),
+               HAVORA_SAMBA_EXEC=str(fake_samba(tmp_path, samba_rc)))
+    done = subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, text=True)
+    spec = json.loads((tmp_path / "documenso-spec").read_text())
+    return done, spec, json.loads((tmp_path / "st/setup.json").read_text())
+
+
+def test_setup_admins_from_group(tmp_path):
+    """Aktive Mitglieder mit Mail (klein, Base64 dekodiert) plus feste Liste; verschachtelt per IN_CHAIN."""
+    done, spec, state = run_setup(tmp_path, {"admins": ["Fest@muster.de"]})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert spec["admins"] == ["anna@muster.de", "fest@muster.de", "jürgen@muster.de"]
+    assert state["admins"] == {"groups": ["havora-sign-admins"], "fixed": 1, "group_members": 2,
+                               "missing_groups": []}
+    groups, members = (tmp_path / "samba-calls").read_text().splitlines()
+    assert groups == "(&(objectClass=group)(|(sAMAccountName=havora-sign-admins)))"
+    assert members == ("(&(objectClass=user)(sAMAccountType=805306368)(|(memberOf:1.2.840.113556.1.4.1941:="
+                       "CN=havora-sign-admins,OU=Groups,OU=Havora,DC=ad,DC=muster,DC=de)))")
+
+
+def test_setup_admins_missing_group(tmp_path):
+    """Gruppe (noch) nicht im AD: keine Mitglieder, gemeldet; nur die feste Liste."""
+    done, spec, state = run_setup(tmp_path, {"admin_groups": ["fehlt"], "admins": ["x@muster.de"]})
+    assert done.returncode == 0, done.stdout + done.stderr
+    # Der Fake liefert havora-sign-admins, gesucht war fehlt
+    assert spec["admins"] == ["x@muster.de"]
+    assert state["admins"]["missing_groups"] == ["fehlt"]
+    assert len((tmp_path / "samba-calls").read_text().splitlines()) == 1
+
+
+def test_setup_admins_no_groups_no_ad(tmp_path):
+    done, spec, state = run_setup(tmp_path, {"admin_groups": []})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert spec["admins"] == [] and not (tmp_path / "samba-calls").exists()
+
+
+def test_setup_admins_ad_unreadable_keeps_roles(tmp_path):
+    """AD nicht lesbar: admins null (Rollen bleiben), Fehler im Zustand, Exit 1; Documenso und Paperless laufen."""
+    done, spec, state = run_setup(tmp_path, samba_rc=1)
+    assert done.returncode == 1
+    assert spec["admins"] is None
+    assert any("Admins aus dem AD nicht lesbar" in e and "DC nicht erreichbar" in e for e in state["errors"])
+    assert "documenso" in state and "paperless" in state
+
+
+def test_documenso_setup_admins_null_skips_roles():
+    code = (MODULE / "lib/documenso_setup.mjs").read_text()
+    assert "if (admins === null) continue;" in code
+    assert "Array.isArray(spec.admins)" in code
 
 
 # --- Sichtprüfung -----------------------------------------------------------------
@@ -509,7 +627,8 @@ def test_setup_seal_and_steps(tmp_path):
     for name in ("ca.key", "ca.crt", "ca.srl"):
         (home / "seal-ca" / name).write_text("alt")
     env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
-               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)))
+               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)),
+               HAVORA_SAMBA_EXEC=str(fake_samba(tmp_path)))
     done = subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
     assert (tmp_path / "pki-calls").read_text().split("\n")[0] == \
@@ -597,7 +716,7 @@ def test_setup_seal_waits_for_pki(tmp_path):
     fake.chmod(0o755)
     env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
                HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)),
-               PKI_RC="3")
+               HAVORA_SAMBA_EXEC=str(fake_samba(tmp_path)), PKI_RC="3")
     done = subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, text=True)
     assert done.returncode == 75, done.stdout + done.stderr
     assert not (home / "seal/cert.p12").exists()
