@@ -10,7 +10,8 @@
 //
 // Eingabe:
 //   {"service_email", "organisation_name", "team_name", "team_url",
-//    "org_url", "admins": [mail], "api_token_hash" (SHA-512 hex),
+//    "org_url", "admins": [mail] oder null (Rollen nicht anfassen),
+//    "api_token_hash" (SHA-512 hex),
 //    "webhook_url", "webhook_secret", "timezone", "hide_footer",
 //    "company_details"}
 //
@@ -107,6 +108,7 @@ if (Object.entries(settings).some(([k, v]) => current[k] !== v)) {
 // sign.access regelt den Zugang bei Authelia)
 const users = await prisma.user.findMany({ where: { disabled: false, NOT: { id: service.id } },
   select: { id: true, email: true, roles: true } });
+const admins = Array.isArray(spec.admins) ? spec.admins.map(a => a.toLowerCase()) : null;
 const members = new Set((await prisma.organisationMember.findMany({ where: { organisationId: org.id },
   select: { userId: true } })).map(m => m.userId));
 for (const user of users) {
@@ -117,7 +119,10 @@ for (const user of users) {
       organisationMemberRole: 'MEMBER', bypassEmail: true });
     result.members_added.push(user.id);
   }
-  const admin = spec.admins.map(a => a.toLowerCase()).includes(user.email.toLowerCase());
+  // Instanz-Admins: genau die Liste aus bin/setup (AD-Gruppen und feste
+  // Liste); null, wenn das AD nicht lesbar war
+  if (admins === null) continue;
+  const admin = admins.includes(user.email.toLowerCase());
   const hasAdmin = user.roles.includes('ADMIN');
   if (admin !== hasAdmin) {
     const roles = admin ? [...user.roles, 'ADMIN'] : user.roles.filter(r => r !== 'ADMIN');

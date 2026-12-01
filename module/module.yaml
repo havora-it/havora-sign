@@ -42,13 +42,20 @@ requires: [host, identity, proxy, db, dms, pki]
 # AD-Gruppen (ADR 0052, havora-core >= 0.165.0): legt havora-identity an
 # (Zugangsgruppen in OU=Groups,OU=Havora, Kennzeichen havora:sign), kein
 # eigener AD-Code und kein Handschritt mehr. Die Admins der Antwortdatei
-# (users[].admin) kommen einmalig in die erste Gruppe der Liste, sonst
+# (users[].admin) kommen einmalig in die jeweils erste Gruppe, sonst
 # ließe Authelia niemanden herein. Gelöscht wird nie, auch nicht bei purge
 directory:
   groups:
     - name: {config: sign.access.user_groups}
       kind: access
       description: "Havora: Zugang zur elektronischen Unterschrift (havora-sign)"
+      initial_members: admins
+    # Instanz-Admins von Documenso (Entscheidung Thorsten 2026-12-01): die
+    # Einrichtung (bin/setup) liest die Mitglieder aus dem AD und gleicht
+    # die Rolle ADMIN ab; Delegation = weiteres Mitglied per SAMADCON
+    - name: {config: sign.access.admin_groups}
+      kind: access
+      description: "Havora: Instanz-Admins der elektronischen Unterschrift (havora-sign)"
       initial_members: admins
 # Documenso (amd64) ist für x86-64-v3 gebaut: Skia und sharp enden auf
 # älteren CPUs mit invalid opcode (VM-E2E 2026-11-12). Hardware älter als
@@ -70,7 +77,8 @@ oidc_clients:
     # und lehnt ohne email_verified=true ab (havora-core >= 0.136.0,
     # havora-identity >= 0.52.0)
     id_token_claims: [email, email_verified, name]
-    allowed_groups: "config.sign.access.user_groups"
+    # Admins dürfen sich auch ohne Mitgliedschaft in user_groups anmelden
+    allowed_groups: "config.sign.access.user_groups + config.sign.access.admin_groups"
 databases: [sign]
 secrets:
   # NEXTAUTH_SECRET (Sitzungen)
@@ -134,9 +142,10 @@ notices:
     message: >-
       Elektronische Unterschrift (Documenso) ist ein Testmodul (nur
       havora-testing; Lizenzfrage zum EE-Ordner offen, ADR 0044). Die
-      AD-Gruppen aus sign.access.user_groups legt havora-identity an
-      (OU=Groups,OU=Havora); die Admins der Antwortdatei kommen einmalig
-      in die erste. Weitere Konten per SAMADCON aufnehmen. Einfache
+      AD-Gruppen aus sign.access.user_groups und admin_groups legt
+      havora-identity an (OU=Groups,OU=Havora); die Admins der
+      Antwortdatei kommen einmalig in die jeweils erste. Weitere Konten
+      bzw. Instanz-Admins per SAMADCON aufnehmen. Einfache
       elektronische Signatur: für Schriftform-Fälle nicht geeignet, keine
       Rechtsberatung
   - when: "smtp() is none"

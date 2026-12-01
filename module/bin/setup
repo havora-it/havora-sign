@@ -12,8 +12,12 @@
    PKCS#12 und Passwort aus den Dateien der Antwortdatei übernehmen.
    Neues Siegel: Documenso neu starten.
 2. Documenso (Container läuft und ist gesund): lib/documenso_setup.mjs per
-   podman exec (Organisation, Team, Mitglieder, Claim, Einstellungen,
-   API-Token und Webhook der Brücke).
+   podman exec (Organisation, Team, Mitglieder, Instanz-Admins, Claim,
+   Einstellungen, API-Token und Webhook der Brücke). Instanz-Admins sind
+   die aktiven Mitglieder (auch verschachtelt) der AD-Gruppen admin_groups
+   mit Mailadresse, gelesen per ldbsearch über havora-samba-exec
+   (havora-identity), dazu die feste Liste admins. Ist das AD nicht
+   lesbar, bleiben die Rollen unverändert (Fehler im Zustand).
 3. Paperless (havora-dms läuft): lib/paperless_setup.py per podman exec im
    Container havora-dms-paperless (Dienstnutzer havora-sign, Token,
    Typen, Tags, Felder, Ansicht).
@@ -24,8 +28,10 @@ Fehlern.
 
 Umgebung für Tests: HAVORA_SIGN_SETUP (Pfad der Einstellungen),
 HAVORA_SIGN_STATE (Zustandsverzeichnis), HAVORA_SIGN_EXEC (Programm statt
-podman exec: <prog> <container> <befehl…>), HAVORA_SIGN_NO_CHOWN.
+podman exec: <prog> <container> <befehl…>), HAVORA_SIGN_NO_CHOWN,
+HAVORA_SAMBA_EXEC (statt /usr/sbin/havora-samba-exec).
 """
+import base64
 import datetime
 import hashlib
 import json
@@ -48,6 +54,13 @@ NOT_READY = 75
 # eingerichtet
 PKI = os.environ.get("HAVORA_PKI_BIN") or "/usr/sbin/havora-pki"
 PKI_NOT_READY = 3
+# Mitglieder der Admin-Gruppen aus dem Samba AD (wie havora-core,
+# offboard_notify): ldbsearch im Container des DC, als root ohne Passwort
+SAMBA_EXEC = os.environ.get("HAVORA_SAMBA_EXEC") or "/usr/sbin/havora-samba-exec"
+SAM = "/var/lib/samba/private/sam.ldb"
+IN_CHAIN = "1.2.840.113556.1.4.1941"      # LDAP_MATCHING_RULE_IN_CHAIN: verschachtelt wie Authelia
+NORMAL_ACCOUNT = "805306368"
+ACCOUNT_DISABLED = 0x2
 
 
 class NotReady(Exception):
@@ -228,6 +241,90 @@ def seal_info(seal_dir):
         return {"error": str(e)[:200]}
 
 
+def escape_filter(value):
+    """Wert für einen LDAP-Filter (RFC 4515)."""
+    return "".join(f"\\{ord(c):02x}" if c in "\\*()\0" else c for c in value)
+
+
+def parse_ldif(text):
+    """LDIF von ldbsearch → [{attribut klein: [werte]}] (Base64 dekodiert, Folgezeilen zusammengefügt)."""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith(" ") and lines:
+            lines[-1] += line[1:]
+        else:
+            lines.append(line)
+    entries, entry = [], None
+    for line in lines:
+        if line.startswith("#") or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        if value.startswith(":"):
+            value = base64.b64decode(value[1:].strip()).decode(errors="replace")
+        else:
+            value = value.strip()
+        key = key.lower()
+        if key == "dn":
+            entry = {"dn": [value]}
+            entries.append(entry)
+        elif entry is not None:
+            entry.setdefault(key, []).append(value)
+    return entries
+
+
+def ldbsearch(expression, *attrs):
+    if not os.path.exists(SAMBA_EXEC):
+        raise RuntimeError(f"{SAMBA_EXEC} fehlt (havora-identity nicht installiert)")
+    try:
+        done = subprocess.run([SAMBA_EXEC, "ldbsearch", "-H", SAM, expression, *attrs], capture_output=True,
+                              text=True, timeout=120, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(f"ldbsearch: {e}") from e
+    if done.returncode != 0:
+        raise RuntimeError(f"ldbsearch: {' '.join((done.stderr or '').split())[:200]}")
+    return parse_ldif(done.stdout)
+
+
+def group_admins(groups):
+    """(Mailadressen der aktiven Mitglieder, fehlende Gruppen); RuntimeError, wenn das AD nicht lesbar ist."""
+    if not groups:
+        return [], []
+    names = "".join(f"(sAMAccountName={escape_filter(g)})" for g in groups)
+    wanted = {g.lower() for g in groups}
+    found = {name: e["dn"][0] for e in ldbsearch(f"(&(objectClass=group)(|{names}))", "sAMAccountName")
+             if (name := (e.get("samaccountname") or [""])[0].lower()) in wanted}
+    missing = [g for g in groups if g.lower() not in found]
+    if not found:
+        return [], missing
+    members = "".join(f"(memberOf:{IN_CHAIN}:={escape_filter(dn)})" for dn in found.values())
+    mails = set()
+    for e in ldbsearch(f"(&(objectClass=user)(sAMAccountType={NORMAL_ACCOUNT})(|{members}))",
+                       "mail", "userAccountControl"):
+        try:
+            flags = int((e.get("useraccountcontrol") or ["0"])[0])
+        except ValueError:
+            flags = 0
+        mail = (e.get("mail") or [""])[0].strip().lower()
+        if mail and not flags & ACCOUNT_DISABLED:
+            mails.add(mail)
+    return sorted(mails), missing
+
+
+def admins(conf, state):
+    """Instanz-Admins (Gruppen + feste Liste); None, wenn das AD nicht lesbar ist (Rollen bleiben)."""
+    fixed = sorted({a.strip().lower() for a in conf.get("admins") or []})
+    groups = conf.get("admin_groups") or []
+    info = {"groups": groups, "fixed": len(fixed)}
+    state["admins"] = info
+    try:
+        members, missing = group_admins(groups)
+    except RuntimeError as e:
+        info["error"] = str(e)[:300]
+        raise
+    info.update(group_members=len(members), missing_groups=missing)
+    return sorted(set(members) | set(fixed))
+
+
 def user_cmd(user, args):
     if os.environ.get("HAVORA_SIGN_EXEC"):
         return [os.environ["HAVORA_SIGN_EXEC"], *args]
@@ -268,7 +365,7 @@ def documenso(conf, bridge):
     token = bridge["documenso_token"]
     spec = {"service_email": conf["service_email"], "organisation_name": conf["organisation_name"],
             "team_name": "Verträge", "team_url": "havora-vertraege", "org_url": "havora",
-            "admins": conf["admins"], "api_token_hash": hashlib.sha512(token.encode()).hexdigest(),
+            "admins": conf["resolved_admins"], "api_token_hash": hashlib.sha512(token.encode()).hexdigest(),
             "webhook_url": conf["webhook_url"], "webhook_secret": bridge["webhook_secret"],
             "timezone": conf["timezone"], "hide_footer": conf["hide_documenso_footer"],
             "company_details": conf["company_details"]}
@@ -328,6 +425,14 @@ def main():
         state["errors"].append(seal_wait)
         log(seal_wait)
         code = NOT_READY
+    try:
+        conf["resolved_admins"] = admins(conf, state)
+    except RuntimeError as e:
+        # Ohne Gruppenmitglieder keine Rollen wegnehmen: Abgleich aus
+        conf["resolved_admins"] = None
+        state["errors"].append(f"Admins aus dem AD nicht lesbar, Rollen unverändert: {e}"[:500])
+        log(f"FEHLER Admins: {e}")
+        code = 1
     for name, step in (("documenso", documenso), ("paperless", paperless)):
         try:
             state[name] = step(conf, bridge)

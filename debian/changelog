@@ -1,3 +1,20 @@
+havora-sign (0.3.0) unstable; urgency=medium
+
+  * Instanz-Admins von Documenso über die AD-Gruppe havora-sign-admins
+    (neues Feld sign.access.admin_groups, Entscheidung Thorsten
+    2026-12-01): directory in module.yaml mit initial_members admins, die
+    Admins der Antwortdatei kommen einmalig hinein. Weitere Admins nimmt
+    ein Admin per SAMADCON auf (Delegation).
+  * Die Einrichtung liest die aktiven Mitglieder (auch verschachtelt) per
+    ldbsearch über havora-samba-exec und setzt die Rolle ADMIN genau auf
+    sie und sign.access.admins. AD nicht lesbar: Rollen bleiben, Fehler
+    im Zustand.
+  * sign.access.admins ist nur noch eine zusätzliche feste Liste (Standard
+    null: nur die Gruppen).
+  * Authelia lässt auch Mitglieder von admin_groups herein.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 01 Dec 2026 16:41:43 +0100
+
 havora-sign (0.2.0) unstable; urgency=medium
 
   * AD-Gruppen ohne Handschritt (ADR 0052): sign.access.user_groups steht
