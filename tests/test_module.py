@@ -639,6 +639,8 @@ def test_setup_seal_and_steps(tmp_path):
     state = json.loads((tmp_path / "st/setup.json").read_text())
     assert "Muster GmbH Dokumentensiegel" in state["seal"]["subject"] and not state["errors"]
     assert log.read_text().split() == ["havora-sign-documenso", "havora-dms-paperless"]
+    # Einrichtung vollständig: Marke für havora-sign-reconcile
+    assert (home / "setup.done").exists()
     # Zertifikat: Document Signing, kein CA
     cert = subprocess.run(["openssl", "pkcs12", "-in", str(home / "seal/cert.p12"), "-nokeys", "-clcerts",
                            "-passin", "pass:" + (home / "seal/seal.env").read_text().split("=", 1)[1].strip()],
@@ -659,6 +661,38 @@ def test_setup_seal_and_steps(tmp_path):
     (home / "seal-pki" / "seal.crt").unlink()
     subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, check=True)
     assert (home / "seal/cert.p12").read_bytes() != before
+
+
+@pytest.mark.skipif(not shutil.which("openssl"), reason="openssl fehlt")
+@pytest.mark.parametrize("dms_state, want", [
+    # dms abgeschaltet (modules.disabled): kein Dienstnutzer, Warten hilft nicht (Volllauf 2026-12-01)
+    ("Nutzer hv-dms fehlt", "paperless: havora-dms ist nicht eingerichtet (Nutzer hv-dms fehlt): "
+                            "havora module enable dms"),
+    ("activating", "paperless: Paperless (havora-dms) läuft noch nicht (activating)"),
+])
+def test_setup_paperless_not_ready_says_why(tmp_path, dms_state, want):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "bridge.json").write_text(json.dumps({"documenso_token": "api_x", "webhook_secret": "w",
+                                                  "paperless_token": "p" * 40}))
+    conf = json.loads(render(MODULE / "templates/setup.json.j2", config()))
+    conf["home"] = str(home)
+    (tmp_path / "setup.json").write_text(json.dumps(conf))
+    fake = tmp_path / "fake-exec"
+    log = tmp_path / "calls"
+    fake.write_text(f"#!/bin/sh\necho \"$1\" >> {log}\ncat > /dev/null\necho '{{\"changed\": []}}'\n")
+    fake.chmod(0o755)
+    env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
+               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)),
+               HAVORA_SAMBA_EXEC=str(fake_samba(tmp_path)),
+               HAVORA_SIGN_UNIT_STATE=json.dumps({"hv-dms": dms_state}))
+    done = subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, text=True)
+    assert done.returncode == 75, done.stdout + done.stderr
+    state = json.loads((tmp_path / "st/setup.json").read_text())
+    assert state["errors"] == [want]
+    # Documenso eingerichtet, Paperless nicht angefasst, Abgleich noch nicht freigegeben
+    assert log.read_text().split() == ["havora-sign-documenso"]
+    assert not (home / "setup.done").exists()
 
 
 def fake_pki(tmp_path):
@@ -776,6 +810,13 @@ def test_reconcile_documenso_startet(tmp_path):
         sign_bridge.Documenso(conf).get("/envelope")
     (tmp_path / "bridge.json").write_text(json.dumps(conf))
     env = {**os.environ, "HAVORA_SIGN_BRIDGE": str(tmp_path / "bridge.json")}
+    # Einrichtung noch nicht abgeschlossen (kein setup.done): Documenso kennt das Token noch nicht,
+    # Abgleich übersprungen statt HTTP 401 und Unit failed (Volllauf 2026-12-01)
+    done = subprocess.run([sys.executable, str(MODULE / "bin/bridge"), "reconcile"], env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "Einrichtung (havora-sign-setup) noch nicht abgeschlossen" in done.stderr
+    (tmp_path / "setup.done").write_text("x\n")
     done = subprocess.run([sys.executable, str(MODULE / "bin/bridge"), "reconcile"], env=env,
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr

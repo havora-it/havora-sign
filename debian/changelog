@@ -1,3 +1,18 @@
+havora-sign (0.3.1) unstable; urgency=medium
+
+  * Einrichtung: Fehlt der Dienstnutzer hv-dms (dms abgeschaltet bzw. nie
+    eingerichtet), meldet der Status „havora-dms ist nicht eingerichtet
+    (Nutzer hv-dms fehlt): havora module enable dms“ statt „läuft noch
+    nicht“; sonst steht der Zustand der Unit dabei (z. B. activating oder
+    die Meldung von systemctl). Volllauf 2026-12-01: dms war abgeschaltet
+    (Migration in havora-core < 0.168.0), die Meldung führte in die Irre.
+  * Abgleich (havora-sign-reconcile) erst nach der ersten vollständigen
+    Einrichtung (Marke setup.done im Home, schreibt bin/setup). Vorher
+    kennt Documenso das API-Token der Brücke nicht: Der Abgleich endete
+    mit HTTP 401 und die Unit stand auf failed; jetzt Exit 0 mit Warnung.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 02 Dec 2026 02:48:33 +0100
+
 havora-sign (0.3.0) unstable; urgency=medium
 
   * Instanz-Admins von Documenso über die AD-Gruppe havora-sign-admins

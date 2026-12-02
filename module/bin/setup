@@ -22,13 +22,16 @@
    Container havora-dms-paperless (Dienstnutzer havora-sign, Token,
    Typen, Tags, Felder, Ansicht).
 
-Zustand für havora status in /var/lib/havora-sign/setup.json. Exit 75,
+Zustand für havora status in /var/lib/havora-sign/setup.json. Nach der
+ersten vollständigen Einrichtung die Marke <home>/setup.done, erst dann
+läuft havora-sign-reconcile (Token der Brücke in Documenso). Exit 75,
 wenn ein Container noch nicht bereit ist (systemd wiederholt), 1 bei
 Fehlern.
 
 Umgebung für Tests: HAVORA_SIGN_SETUP (Pfad der Einstellungen),
 HAVORA_SIGN_STATE (Zustandsverzeichnis), HAVORA_SIGN_EXEC (Programm statt
-podman exec: <prog> <container> <befehl…>), HAVORA_SIGN_NO_CHOWN,
+podman exec: <prog> <container> <befehl…>), HAVORA_SIGN_UNIT_STATE
+(JSON {nutzer: zustand} statt systemctl), HAVORA_SIGN_NO_CHOWN,
 HAVORA_SAMBA_EXEC (statt /usr/sbin/havora-samba-exec).
 """
 import base64
@@ -50,6 +53,8 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 USER, DMS_USER = "hv-sign", "hv-dms"
 CONTAINER, DMS_CONTAINER = "havora-sign-documenso", "havora-dms-paperless"
 NOT_READY = 75
+# Marke im Home nach der ersten vollständigen Einrichtung (für havora-sign-reconcile)
+DONE = "setup.done"
 # Siegel aus havora-pki (issue-seal): CA bzw. Siegel-Zwischen-CA noch nicht
 # eingerichtet
 PKI = os.environ.get("HAVORA_PKI_BIN") or "/usr/sbin/havora-pki"
@@ -333,12 +338,24 @@ def user_cmd(user, args):
             f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", *args]
 
 
-def unit_active(user, unit):
+def unit_state(user, unit):
+    """ActiveState der Unit im Dienstnutzer; ohne Nutzer bzw. erreichbaren Nutzerdienst eine Erklärung."""
+    forced = json.loads(os.environ.get("HAVORA_SIGN_UNIT_STATE") or "{}")
+    if user in forced:
+        return forced[user]
     if os.environ.get("HAVORA_SIGN_EXEC"):
-        return True
+        return "active"
+    try:
+        pwd.getpwnam(user)
+    except KeyError:
+        return f"Nutzer {user} fehlt"
     done = subprocess.run(["systemctl", "--user", "-M", f"{user}@", "is-active", unit],
                           capture_output=True, text=True, timeout=30)
-    return done.stdout.strip() == "active"
+    return done.stdout.strip() or done.stderr.strip()[:200] or f"Exit {done.returncode}"
+
+
+def unit_active(user, unit):
+    return unit_state(user, unit) == "active"
 
 
 def podman_exec(user, container, args, data, workdir=None):
@@ -377,8 +394,13 @@ LOADER = "import sys, json; d = json.load(sys.stdin); exec(d['code'], {'SPEC': d
 
 
 def paperless(conf, bridge):
-    if not unit_active(DMS_USER, f"{DMS_CONTAINER}.service"):
-        raise NotReady("Paperless (havora-dms) läuft noch nicht")
+    state = unit_state(DMS_USER, f"{DMS_CONTAINER}.service")
+    if state.startswith("Nutzer "):
+        # dms abgeschaltet (modules.disabled) bzw. nie eingerichtet: kein
+        # Warten hilft, nur havora module enable dms (Volllauf 2026-12-01)
+        raise NotReady(f"havora-dms ist nicht eingerichtet ({state}): havora module enable dms")
+    if state != "active":
+        raise NotReady(f"Paperless (havora-dms) läuft noch nicht ({state})")
     with open(os.path.join(LIB, "paperless_setup.py"), encoding="utf-8") as f:
         code = f.read()
     spec = {"token": bridge["paperless_token"], "document_type": conf["paperless"]["document_type"],
@@ -446,6 +468,10 @@ def main():
             log(f"FEHLER {name}: {e}")
             code = 1
     write_file(os.path.join(STATE, "setup.json"), json.dumps(state, indent=2) + "\n", user="root")
+    if code == 0:
+        # Erst danach gleicht havora-sign-reconcile ab (ConditionPathExists): Vorher kennt Documenso das
+        # API-Token der Brücke noch nicht, der Abgleich endete mit HTTP 401 und die Unit stand auf failed
+        write_file(os.path.join(home, DONE), "Einrichtung abgeschlossen (bin/setup)\n", mode=0o644, user="root")
     return code
 
 

@@ -3,6 +3,8 @@
 
 Aufruf: bridge serve | reconcile | check <vorgang>
 Einstellungen: HAVORA_SIGN_BRIDGE (Standard /srv/hv/sign/bridge.json).
+reconcile erst nach der ersten vollständigen Einrichtung (setup.done neben
+bridge.json, schreibt bin/setup), vorher Exit 0 mit Warnung.
 check: nur die Sichtprüfung eines Vorgangs bzw. einer Vorlage (ID aus
 Documenso), Ausgabe der Warnungen, ändert nichts.
 """
@@ -33,6 +35,13 @@ def main(argv):
             print(f"WARNUNG {w}")
         print("Sichtprüfung OK" if not warnings else f"{len(warnings)} Warnung(en)")
         return 1 if warnings else 0
+    if not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(CONF)), "setup.done")):
+        # Erste Einrichtung (bin/setup) noch nicht fertig: Documenso kennt das
+        # API-Token der Brücke noch nicht (HTTP 401). Kein Fehler der Unit;
+        # offene Schritte meldet der Status der Einrichtung
+        print("WARNUNG Abgleich übersprungen, Einrichtung (havora-sign-setup) noch nicht abgeschlossen",
+              file=sys.stderr)
+        return 0
     bridge = sign_bridge.Bridge(conf, sign_bridge.Queue(conf["state_dir"]))
     try:
         bridge.reconcile()
