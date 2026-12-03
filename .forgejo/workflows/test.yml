@@ -79,3 +79,8 @@ jobs:
           pulp-user: ${{ secrets.PULP_USER }}
           pulp-password: ${{ secrets.PULP_PASSWORD }}
           signing-service: ${{ secrets.PULP_SIGNING_SERVICE }}
+          # Zweites Ziel apt.havora-it.de (havora-infra B5)
+          havora-pulp-url: ${{ secrets.HAVORA_PULP_URL }}
+          havora-pulp-user: ${{ secrets.HAVORA_PULP_USER }}
+          havora-pulp-password: ${{ secrets.HAVORA_PULP_PASSWORD }}
+          havora-signing-service: ${{ secrets.HAVORA_PULP_SIGNING_SERVICE }}
