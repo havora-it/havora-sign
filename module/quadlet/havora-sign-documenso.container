@@ -25,7 +25,12 @@ ContainerName=havora-sign-documenso
 # Caddy um
 Network=pasta:--map-host-loopback,169.254.1.3
 # DNS: über unbound des Hosts, zentral von havora-core (>= 0.135.0, kein
-# eigenes DNS= nötig)
+# eigenes DNS= nötig). nodemailer löst den SMTP-Host selbst per DNS auf
+# (dns.resolve4/resolve6), AddHost= sieht es erst als Rückfall: Die Namen
+# des Servers (auch mail.<domain>) beantwortet deshalb die Container-
+# Instanz von unbound mit 169.254.1.3 (havora-core >= 0.174.0, apply hängt
+# --dns-host an Network= an). Sonst ginge die Mail an die öffentliche
+# Adresse, ohne Hairpin-NAT Timeout (havora-ws 2026-12-05).
 AddHost={{ hostname('sso') }}:169.254.1.3
 {% if config.mail is defined %}
 AddHost={{ hostname('mail') }}:169.254.1.3
