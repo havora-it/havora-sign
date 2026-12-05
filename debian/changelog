@@ -1,3 +1,17 @@
+havora-sign (0.3.3) unstable; urgency=medium
+
+  * Fehler: Stalwart wies Mails von Documenso mit „501 5.5.4 You are not
+    allowed to send from this address“ ab (havora-ws 2026-12-05).
+    NEXT_PRIVATE_SMTP_FROM_ADDRESS enthielt den Absender mit Anzeigenamen
+    („Elektronische Unterschrift <noreply@…>“); Documenso reicht
+    {name, address} an nodemailer, daraus wurde ein kaputter Umschlag-
+    Absender und Header. Jetzt nur die Adresse aus smtp() (Standard
+    noreply@<domain>); NEXT_PRIVATE_SMTP_FROM_NAME bleibt die Organisation
+    (sign.organisation_name, sonst customer.name), außer smtp.senders.sign
+    gibt einen Namen vor.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 02:28:52 +0100
+
 havora-sign (0.3.2) unstable; urgency=medium
 
   * Fehler: Documenso verschickte keine Mails, wenn der Server seine
