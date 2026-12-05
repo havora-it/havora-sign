@@ -105,8 +105,11 @@ status_checks:
   - run: bin/status
 # Mail an Unterzeichner (Einladung, Erinnerung, Abschluss): ohne havora-mail
 # über smtp, sonst über Stalwart (Konto havora-smtp-sign)
+# Pflicht-Mail (havora-core >= 0.178.0, Entscheidung 2026-12-05): ohne havora-mail
+# und ohne Smarthost lässt havora das Modul nicht zu (läuft es schon: WARNUNG)
 smtp:
   name: Elektronische Unterschrift
+  required: true
 # Erreichbarkeit (ADR 0042, Entscheidung E2): Die Signierseiten müssen für
 # externe Unterzeichner öffentlich sein (Link per Mail); Verwaltung,
 # Anmeldung und API bleiben intern (Template: alles außer der Liste
@@ -169,12 +172,6 @@ notices:
       bzw. Instanz-Admins per SAMADCON aufnehmen. Einfache
       elektronische Signatur: für Schriftform-Fälle nicht geeignet, keine
       Rechtsberatung
-  - when: "smtp() is none"
-    path: smtp
-    message: >-
-      kein SMTP-Relay angegeben: Die elektronische Unterschrift kann keine
-      Signierlinks per Mail verschicken. Relay im gemeinsamen Abschnitt
-      smtp eintragen (oder havora-mail aktivieren)
   - when: "config.sign.seal.mode == 'file' and not config.sign.seal.file"
     path: sign/seal
     message: >-
