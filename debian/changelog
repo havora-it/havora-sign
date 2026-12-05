@@ -1,3 +1,20 @@
+havora-sign (0.4.0) unstable; urgency=medium
+
+  * API v2 als eigener Exposure-Dienst sign.api (Klasse optional,
+    Standard intern, allowlist: true): /api/v2 und /api/v2/* mit eigenem
+    handle (Pfad bereinigt verglichen und weitergegeben, Rate-Limit 300
+    je Minute und Absender, CrowdSec der Site). Mit
+    access.exposure."sign.api": {allow: [Netze]} (havora exposure set
+    sign.api internal --allow …) zusätzlich für genau diese Absender
+    erreichbar, ohne dass sie als intern gelten (havora-core 0.176.0,
+    havora-proxy 0.35.0: havora-only-internal-allow). Weboberfläche,
+    Anmeldung, Admin und tRPC bleiben nach sign.signing intern, /api/v1
+    bleibt 404. Anlass: Der Beta-Dienst legt über /api/v2/template/use
+    Dokumente an (Entscheidung 2026-12-05).
+  * Depends havora-core >= 0.176.0, havora-proxy >= 0.35.0.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 02:36:32 +0100
+
 havora-sign (0.3.3) unstable; urgency=medium
 
   * Fehler: Stalwart wies Mails von Documenso mit „501 5.5.4 You are not
