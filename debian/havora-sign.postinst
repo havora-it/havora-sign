@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+# Neuer Code der Brücke nach einem Paket-Update: Der Webhook-Empfänger
+# (havora-sign-bridge.service, lange laufend) hat sein Python beim Start
+# geladen. dh_installsystemd startet ihn nicht neu (--no-start, aktivieren
+# und starten übernimmt havora apply), und apply sieht keine geänderte
+# Datei. Updates laufen unbeaufsichtigt: try-restart startet die Brücke
+# nur neu, wenn sie gerade läuft (wie havora-mail mit deb-systemd-invoke).
+# havora-sign 0.5.2 auf havora-ws 2026-12-05: alter Prozess kannte die
+# neuen Teams nicht. Abgleich und Einrichtung sind Oneshots und laden den
+# Code bei jedem Lauf neu.
+if [ "$1" = configure ] && [ -n "$2" ] && [ -d /run/systemd/system ]; then
+	deb-systemd-invoke try-restart havora-sign-bridge.service >/dev/null 2>&1 || true
+fi
+
+#DEBHELPER#
+
+exit 0
