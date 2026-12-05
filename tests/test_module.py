@@ -893,3 +893,9 @@ def test_smtp_from_ohne_anzeigename():
     env = env_file(render(MODULE / "templates/documenso.env.j2", cfg, relay=relay))
     assert env["NEXT_PRIVATE_SMTP_FROM_ADDRESS"] == "signatur@muster.de"
     assert env["NEXT_PRIVATE_SMTP_FROM_NAME"] == "Kanzlei Muster"
+
+
+def test_mail_required():
+    """Pflicht-Mail (Entscheidung 2026-12-05): havora-core sperrt bzw. warnt, kein eigener Hinweis mehr."""
+    assert META["smtp"]["required"] is True
+    assert not [n for n in META.get("notices", []) if n["path"] == "smtp"]
