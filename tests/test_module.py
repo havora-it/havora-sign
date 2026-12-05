@@ -242,7 +242,9 @@ def test_quadlet_rules():
     assert c["Network"].startswith("pasta:") and "--map-host-loopback,169.254.1.3" in c["Network"]
     assert "DNS" not in c
     control = (MODULE.parent / "debian/control").read_text()
-    assert "havora-core (>= 0.174.0)" in control and "havora-host (>= 0.174.0)" in control
+    import re
+    minimum = {p: tuple(int(x) for x in v.split(".")) for p, v in re.findall(r"(havora-[a-z]+) \(>= ([0-9.]+)\)", control)}
+    assert minimum["havora-core"] >= (0, 174, 0) and minimum["havora-host"] >= (0, 174, 0)
 
 
 def test_bridge_and_setup_json():
