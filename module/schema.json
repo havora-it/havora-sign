@@ -34,7 +34,7 @@
               "items": {"$ref": "#/$defs/sign_ad_group"},
               "uniqueItems": true,
               "default": ["havora-sign-admins"],
-              "description": "Mitglieder (auch verschachtelt, nur aktive Konten mit Mailadresse) werden Instanz-Admin von Documenso (Seite /admin) und dürfen sich anmelden. Die Admins der Antwortdatei kommen einmalig in die erste Gruppe; weitere Admins nimmt ein Admin per SAMADCON auf. Die Einrichtung gleicht die Rolle alle 15 min ab und nimmt sie Nichtmitgliedern wieder weg. Leere Liste: nur sign.access.admins"
+              "description": "Mitglieder (auch verschachtelt, nur aktive Konten mit Mailadresse) werden Instanz-Admin von Documenso (Seite /admin) und ADMIN der gemeinsamen Organisation (Teams, API-Tokens, Webhooks) und dürfen sich anmelden. Die Admins der Antwortdatei kommen einmalig in die erste Gruppe; weitere Admins nimmt ein Admin per SAMADCON auf. Die Einrichtung gleicht beide Rollen alle 15 min ab und nimmt sie Nichtmitgliedern wieder weg (Inhaber der Organisation bleibt ADMIN). Leere Liste: nur sign.access.admins"
             },
             "admins": {
               "type": ["array", "null"],

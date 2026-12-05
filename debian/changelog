@@ -1,3 +1,19 @@
+havora-sign (0.5.1) unstable; urgency=medium
+
+  * Mitglieder von sign.access.admin_groups (und sign.access.admins) sind
+    zusätzlich ADMIN der gemeinsamen Organisation: Der Abgleich der
+    Einrichtung (alle 15 min) nimmt sie in die interne Gruppe ADMIN der
+    Organisation auf (statt MEMBER), wie es die Oberfläche von Documenso
+    2.21 beim Rollenwechsel tut. Damit dürfen sie Teams mit eigenen
+    API-Tokens und Webhooks anlegen. Wer die Gruppe verlässt, kommt zurück
+    nach MEMBER; MANAGER von Hand und eigene Gruppen bleiben. Der Inhaber
+    der Organisation (Dienstkonto) wird nie angefasst. AD nicht lesbar:
+    Rollen unverändert. Kein neues Feld in der Antwortdatei.
+  * Tests: documenso_setup.mjs mit Ersatzmodulen unter node (CI installiert
+    nodejs); geprüft gegen Documenso 2.21.1 und PostgreSQL 18.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 12:28:00 +0100
+
 havora-sign (0.5.0) unstable; urgency=medium
 
   * Pflicht-Mail (Entscheidung 2026-12-05): smtp.required. Ohne

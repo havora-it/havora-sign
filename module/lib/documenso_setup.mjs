@@ -21,6 +21,11 @@
 //   team_url. Konten aus der SSO-Anmeldung nimmt der Abgleich als MEMBER in
 //   die Organisation auf (Team-Mitglied über die internen Gruppen), damit
 //   ihre Verträge den Webhook der Brücke auslösen.
+// - admins (Instanz-Admins) sind zugleich ADMIN der Organisation: Mitglied
+//   der internen ADMIN-Gruppe statt der MEMBER-Gruppe, damit sie Teams mit
+//   eigenen API-Tokens und Webhooks anlegen können. Wer nicht mehr in der
+//   Liste steht, verliert beides (zurück nach MEMBER; MANAGER von Hand
+//   bleibt). Der Inhaber der Organisation bleibt immer ADMIN.
 // - Claim der Organisation: keine Grenzen für Teams und Mitglieder,
 //   Erinnerungen an; Branding-Flags nur mit hide_footer.
 // - Einstellungen: Deutsch, Zeitzone, TT.MM.JJJJ, Prüfprotokoll ins PDF
@@ -29,15 +34,17 @@
 //   Secret (Klartext, Documenso sendet es im Header).
 import { readFileSync } from 'node:fs';
 
-const BASE = '/app/apps/remix/build/server/hono/packages';
+// HAVORA_DOCUMENSO_BASE nur für Tests (Ersatzmodule statt des Images)
+const BASE = process.env.HAVORA_DOCUMENSO_BASE || '/app/apps/remix/build/server/hono/packages';
 const { prisma } = await import(`${BASE}/prisma/index.js`);
 const { createOrganisation } = await import(`${BASE}/lib/server-only/organisation/create-organisation.js`);
 const { createTeam } = await import(`${BASE}/lib/server-only/team/create-team.js`);
 const { addUserToOrganisation } = await import(`${BASE}/lib/server-only/organisation/accept-organisation-invitation.js`);
 const { getSubscriptionClaim } = await import(`${BASE}/lib/server-only/subscription/get-subscription-claim.js`);
+const { generateDatabaseId } = await import(`${BASE}/lib/universal/id.js`);
 
 const spec = JSON.parse(readFileSync(0, 'utf-8'));
-const result = { members_added: [], admins_set: [], changed: [] };
+const result = { members_added: [], admins_set: [], org_admins_set: [], org_admins_removed: [], changed: [] };
 
 const EVENTS = ['DOCUMENT_SENT', 'DOCUMENT_SIGNED', 'DOCUMENT_COMPLETED', 'DOCUMENT_REJECTED',
   'DOCUMENT_CANCELLED', 'RECIPIENT_EXPIRED'];
@@ -109,25 +116,71 @@ if (Object.entries(settings).some(([k, v]) => current[k] !== v)) {
 const users = await prisma.user.findMany({ where: { disabled: false, NOT: { id: service.id } },
   select: { id: true, email: true, roles: true } });
 const admins = Array.isArray(spec.admins) ? spec.admins.map(a => a.toLowerCase()) : null;
-const members = new Set((await prisma.organisationMember.findMany({ where: { organisationId: org.id },
-  select: { userId: true } })).map(m => m.userId));
+// Rollen in der Organisation laufen in Documenso nur über die internen
+// Gruppen (INTERNAL_ORGANISATION, je Rolle eine): Ein Mitglied steht in
+// genau einer davon, die Oberfläche wechselt die Rolle durch Austausch der
+// Gruppenmitgliedschaft (update-organisation-member-role).
+const internal = Object.fromEntries(org.groups.filter(g => g.type === 'INTERNAL_ORGANISATION')
+  .map(g => [g.organisationRole, g]));
+const internalIds = new Set(Object.values(internal).map(g => g.id));
+const memberRows = await prisma.organisationMember.findMany({ where: { organisationId: org.id },
+  select: { id: true, userId: true, organisationGroupMembers: { select: { id: true, groupId: true } } } });
+const members = new Map(memberRows.map(m => [m.userId, m]));
+
+// Rolle in der Organisation über die internen Gruppen setzen: ADMIN für
+// die Admins, sonst höchstens die ADMIN-Gruppe verlassen (MANAGER und
+// MEMBER bleiben, wie sie sind; ohne interne Gruppe danach MEMBER).
+async function syncOrganisationRole(member, admin) {
+  const inInternal = member.organisationGroupMembers.filter(gm => internalIds.has(gm.groupId));
+  const adminGroup = internal.ADMIN, memberGroup = internal.MEMBER;
+  if (!adminGroup || !memberGroup) throw new Error(`Interne Gruppen der Organisation ${spec.org_url} fehlen`);
+  const isAdmin = inInternal.some(gm => gm.groupId === adminGroup.id);
+  if (admin) {
+    const drop = inInternal.filter(gm => gm.groupId !== adminGroup.id);
+    if (isAdmin && drop.length === 0) return false;
+    await prisma.$transaction([
+      ...drop.map(gm => prisma.organisationGroupMember.delete({ where: { id: gm.id } })),
+      ...(isAdmin ? [] : [prisma.organisationGroupMember.create({ data: { id: generateDatabaseId('group_member'),
+        organisationMemberId: member.id, groupId: adminGroup.id } })]),
+    ]);
+    return true;
+  }
+  if (!isAdmin) return false;
+  const rest = inInternal.filter(gm => gm.groupId !== adminGroup.id);
+  await prisma.$transaction([
+    prisma.organisationGroupMember.deleteMany({ where: { organisationMemberId: member.id, groupId: adminGroup.id } }),
+    ...(rest.length ? [] : [prisma.organisationGroupMember.create({ data: { id: generateDatabaseId('group_member'),
+      organisationMemberId: member.id, groupId: memberGroup.id } })]),
+  ]);
+  return true;
+}
+
 for (const user of users) {
   // Interne Konten von Documenso (gelöschte Konten, Dienstkonto, Altlasten)
   if (['deleted-account@', 'serviceaccount@', 'legacy-'].some(p => user.email.startsWith(p))) continue;
+  const admin = admins !== null && admins.includes(user.email.toLowerCase());
   if (!members.has(user.id)) {
     await addUserToOrganisation({ userId: user.id, organisationId: org.id, organisationGroups: org.groups,
-      organisationMemberRole: 'MEMBER', bypassEmail: true });
+      organisationMemberRole: admin ? 'ADMIN' : 'MEMBER', bypassEmail: true });
     result.members_added.push(user.id);
+    if (admin) result.org_admins_set.push(user.id);
   }
-  // Instanz-Admins: genau die Liste aus bin/setup (AD-Gruppen und feste
-  // Liste); null, wenn das AD nicht lesbar war
+  // Instanz-Admins und ADMIN der gemeinsamen Organisation: genau die Liste
+  // aus bin/setup (AD-Gruppen admin_groups und feste Liste admins); null,
+  // wenn das AD nicht lesbar war (dann nichts anfassen)
   if (admins === null) continue;
-  const admin = admins.includes(user.email.toLowerCase());
   const hasAdmin = user.roles.includes('ADMIN');
   if (admin !== hasAdmin) {
     const roles = admin ? [...user.roles, 'ADMIN'] : user.roles.filter(r => r !== 'ADMIN');
     await prisma.user.update({ where: { id: user.id }, data: { roles } });
     result.admins_set.push(user.id);
+  }
+  // Inhaber der Organisation (Dienstkonto bzw. nach Übertragung) bleibt
+  // immer ADMIN: Documenso verlangt das, der Abgleich fasst ihn nie an
+  const member = members.get(user.id);
+  if (!member || user.id === org.ownerUserId) continue;
+  if (await syncOrganisationRole(member, admin)) {
+    (admin ? result.org_admins_set : result.org_admins_removed).push(user.id);
   }
 }
 

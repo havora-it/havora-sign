@@ -13,7 +13,8 @@
    Neues Siegel: Documenso neu starten.
 2. Documenso (Container läuft und ist gesund): lib/documenso_setup.mjs per
    podman exec (Organisation, Team, Mitglieder, Instanz-Admins, Claim,
-   Einstellungen, API-Token und Webhook der Brücke). Instanz-Admins sind
+   Einstellungen, API-Token und Webhook der Brücke). Instanz-Admins (und
+   ADMIN der gemeinsamen Organisation, interne Gruppe ADMIN) sind
    die aktiven Mitglieder (auch verschachtelt) der AD-Gruppen admin_groups
    mit Mailadresse, gelesen per ldbsearch über havora-samba-exec
    (havora-identity), dazu die feste Liste admins. Ist das AD nicht
