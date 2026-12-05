@@ -33,8 +33,10 @@ SCHEMA = json.loads((MODULE / "schema.json").read_text())
 sys.path.insert(0, str(MODULE / "lib"))
 import sign_bridge  # noqa: E402
 
+# Wie smtp() von havora-core: sender mit Anzeigename (smtp.name des Moduls)
 RELAY = {"host": "mail.muster.de", "port": 587, "encryption": "starttls", "username": "havora-smtp-sign",
-         "password": "Pw0rd", "sender": "sign@muster.de", "local": True}
+         "password": "Pw0rd", "sender": "Elektronische Unterschrift <noreply@muster.de>",
+         "sender_name": "Elektronische Unterschrift", "sender_address": "noreply@muster.de", "local": True}
 
 
 def defaults(schema, value=None):
@@ -839,3 +841,21 @@ def test_reconcile_documenso_startet(tmp_path):
         finally:
             urllib.request.urlopen = orig
         assert (type(info.value) is sign_bridge.Unreachable) == (code == 503)
+
+
+def test_smtp_from_ohne_anzeigename():
+    """FROM_ADDRESS nur die Adresse, der Name in FROM_NAME (havora-ws 2026-12-05: 501 5.5.4)."""
+    env = env_file(render(MODULE / "templates/documenso.env.j2", config()))
+    assert env["NEXT_PRIVATE_SMTP_FROM_ADDRESS"] == "noreply@muster.de"
+    assert "<" not in env["NEXT_PRIVATE_SMTP_FROM_ADDRESS"] and " " not in env["NEXT_PRIVATE_SMTP_FROM_ADDRESS"]
+    assert env["NEXT_PRIVATE_SMTP_FROM_NAME"] == "Muster GmbH"
+    env = env_file(render(MODULE / "templates/documenso.env.j2", config({"organisation_name": "Muster & Partner"})))
+    assert env["NEXT_PRIVATE_SMTP_FROM_NAME"] == "Muster & Partner"
+    # smtp.senders.sign gibt Name und Adresse vor
+    cfg = config()
+    cfg["smtp"] = {"senders": {"sign": "Kanzlei Muster <signatur@muster.de>"}}
+    relay = dict(RELAY, sender="Kanzlei Muster <signatur@muster.de>", sender_name="Kanzlei Muster",
+                 sender_address="signatur@muster.de")
+    env = env_file(render(MODULE / "templates/documenso.env.j2", cfg, relay=relay))
+    assert env["NEXT_PRIVATE_SMTP_FROM_ADDRESS"] == "signatur@muster.de"
+    assert env["NEXT_PRIVATE_SMTP_FROM_NAME"] == "Kanzlei Muster"
