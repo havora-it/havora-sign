@@ -158,7 +158,7 @@ access:
 |---|---|
 | Documenso (Container `havora-sign-documenso`, 127.0.0.1:8236) | `module/quadlet`, `module/templates/documenso.env.j2` |
 | Einrichtung (root, alle 15 min): Siegel, Organisation, Team, API-Token und Webhook je Team, Paperless-Felder | `module/bin/setup`, `module/lib/*_setup.*` |
-| Brücke (hv-sign, 127.0.0.1:8237) und Abgleich (stündlich) | `module/bin/bridge`, `module/lib/sign_bridge.py` |
+| Brücke (hv-sign, 127.0.0.1:8237; Paket-Update startet sie neu, falls sie läuft) und Abgleich (stündlich) | `module/bin/bridge`, `module/lib/sign_bridge.py`, `debian/havora-sign.postinst` |
 | Status | `module/bin/status` |
 
 Siegel (`sign.seal.mode: pki`, Standard): `module/bin/setup` holt es mit `havora-pki issue-seal` (havora-pki ≥ 0.10.0) von der Siegel-Zwischen-CA des Servers (nur EKU Document Signing, von der Root signiert, ADR 0027 Abschnitt 10) nach `<home>/seal-pki` (root) und baut daraus das PKCS#12 mit Kette für Documenso. Solange havora-pki noch keine Siegel-Zwischen-CA hat (Exit 3), endet die Einrichtung mit 75 und versucht es beim nächsten Lauf. Eine eigene Siegel-CA aus 0.1.x (`<home>/seal-ca`) entfernt sie danach.

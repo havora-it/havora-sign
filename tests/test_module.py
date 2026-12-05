@@ -1016,3 +1016,27 @@ def test_mail_required():
     """Pflicht-Mail (Entscheidung 2026-12-05): havora-core sperrt bzw. warnt, kein eigener Hinweis mehr."""
     assert META["smtp"]["required"] is True
     assert not [n for n in META.get("notices", []) if n["path"] == "smtp"]
+
+
+def test_postinst_restarts_bridge_on_upgrade(tmp_path):
+    """Paket-Update startet die laufende Brücke neu (unbeaufsichtigte Updates, havora-ws 2026-12-05):
+    nur beim Upgrade (configure mit alter Version), nur falls sie läuft (try-restart), nie mit Fehler."""
+    script = (ROOT / "debian/havora-sign.postinst").read_text()
+    assert "deb-systemd-invoke try-restart havora-sign-bridge.service" in script
+    assert '[ "$1" = configure ] && [ -n "$2" ]' in script and "#DEBHELPER#" in script
+    # Bridge-Unit bleibt ohne Start/Stop durch debhelper (aktivieren übernimmt apply)
+    rules = (ROOT / "debian/rules").read_text()
+    assert "--name=havora-sign-bridge --no-enable --no-start --no-stop-on-upgrade" in rules
+    # Ausführbar ohne systemd (Container, chroot) und mit fehlschlagendem deb-systemd-invoke
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "deb-systemd-invoke").write_text(f"#!/bin/sh\necho \"$@\" >> {tmp_path}/calls\nexit 1\n")
+    (fake / "deb-systemd-invoke").chmod(0o755)
+    body = script.replace("#DEBHELPER#", "")
+    for args in (["configure", "0.5.2"], ["configure"], ["abort-upgrade", "0.5.2"]):
+        done = subprocess.run(["sh", "-c", body, "postinst", *args], env={"PATH": f"{fake}:/usr/bin:/bin"},
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, done.stderr
+    calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
+    want = ["try-restart havora-sign-bridge.service"] if os.path.isdir("/run/systemd/system") else []
+    assert calls == want
