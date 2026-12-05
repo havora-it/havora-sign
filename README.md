@@ -56,8 +56,30 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
    SAMADCON eintragen.
 2. `havora module enable sign` (braucht dms).
 3. `https://sign.<domain>` intern öffnen, mit „Havora-Anmeldung“ anmelden. Nach
-   spätestens 15 min ist das Konto Mitglied der Organisation; Verträge **im Team
-   „Verträge“** anlegen (nur dessen Vorgänge lösen die Ablage aus).
+   spätestens 15 min ist das Konto Mitglied der Organisation; Verträge im Team
+   „Verträge“ oder einem anderen Team anlegen.
+
+### Ablage nach Paperless: alle Teams (ab 0.5.2)
+
+Abgeschlossene Verträge **jedes Teams** kommen nach Paperless: alle Teams der
+gemeinsamen Organisation (auch später in der Oberfläche angelegte, z. B.
+„Beta“) und die persönlichen Teams der Nutzer. Nicht abgedeckt sind die
+internen Konten von Documenso und gesperrte Konten (deren offene Abschlüsse
+holt der Abgleich erst nach, wenn das Konto wieder aktiv ist).
+
+- Ein API-Token gilt in Documenso nur für ein Team. Die Einrichtung (alle
+  15 min) legt deshalb in jedem Team ein Token `havora-sign-bridge` und den
+  Webhook der Brücke an (Inhaber: Inhaber der Organisation). Eigene Webhooks
+  und Tokens der Nutzer bleiben unangetastet; Documenso erlaubt mehrere je
+  Team.
+- Das Haupt-Team nutzt das Token aus `bridge.json`, jedes weitere ein davon
+  abgeleitetes (HMAC über die Team-ID). Die Liste der Teams steht in
+  `<home>/bridge-teams.json`; Abgleich und Abruf gehen über alle.
+- Ein neues Team ist nach spätestens 15 min abgedeckt; Abschlüsse aus der
+  Zeit davor holt der stündliche Abgleich nach.
+- Ist ein Team nicht lesbar (z. B. Token in der Oberfläche gelöscht), legt
+  der Abgleich die übrigen trotzdem ab und endet mit Fehler; der nächste
+  Lauf der Einrichtung legt das Token neu an.
 
 ### Admins (`/admin` und gemeinsame Organisation)
 
@@ -135,7 +157,7 @@ access:
 | Teil | Wo |
 |---|---|
 | Documenso (Container `havora-sign-documenso`, 127.0.0.1:8236) | `module/quadlet`, `module/templates/documenso.env.j2` |
-| Einrichtung (root, alle 15 min): Siegel, Organisation, Team, API-Token, Webhook, Paperless-Felder | `module/bin/setup`, `module/lib/*_setup.*` |
+| Einrichtung (root, alle 15 min): Siegel, Organisation, Team, API-Token und Webhook je Team, Paperless-Felder | `module/bin/setup`, `module/lib/*_setup.*` |
 | Brücke (hv-sign, 127.0.0.1:8237) und Abgleich (stündlich) | `module/bin/bridge`, `module/lib/sign_bridge.py` |
 | Status | `module/bin/status` |
 

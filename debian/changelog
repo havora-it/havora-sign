@@ -1,3 +1,24 @@
+havora-sign (0.5.2) unstable; urgency=medium
+
+  * Ablage nach Paperless aus allen Teams statt nur aus „Verträge“
+    (havora-ws 2026-12-05: Beta-Vereinbarungen im Team „Beta“ und im
+    persönlichen Team kamen nie an, Abgleich „0 nachgezogen“). Ein API-Token
+    gilt in Documenso nur für sein Team, Webhooks hängen am Team.
+  * Einrichtung: API-Token havora-sign-bridge und Webhook der Brücke in
+    jedem Team aller Organisationen aktiver Nutzer (gemeinsame
+    Organisation, auch neue Teams, und persönliche Teams; nicht interne
+    und gesperrte Konten), Inhaber ist der Inhaber der Organisation. Das
+    Haupt-Team behält das Token aus bridge.json, weitere Teams bekommen ein
+    abgeleitetes (HMAC-SHA256 über die Team-ID). Eigene Webhooks und
+    Tokens der Nutzer bleiben. Liste der Teams nach
+    <home>/bridge-teams.json.
+  * Brücke: Abgleich (COMPLETED, hängende PENDING) über alle Teams der
+    Liste; Vorgänge aus Webhooks werden im passenden Team gesucht, PDF und
+    Prüfprotokoll mit dessen Token geholt. Ein nicht lesbares Team bremst
+    die übrigen nicht, der Lauf endet dann mit Fehler.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 14:30:00 +0100
+
 havora-sign (0.5.1) unstable; urgency=medium
 
   * Mitglieder von sign.access.admin_groups (und sign.access.admins) sind

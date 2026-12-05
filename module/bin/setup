@@ -13,7 +13,9 @@
    Neues Siegel: Documenso neu starten.
 2. Documenso (Container läuft und ist gesund): lib/documenso_setup.mjs per
    podman exec (Organisation, Team, Mitglieder, Instanz-Admins, Claim,
-   Einstellungen, API-Token und Webhook der Brücke). Instanz-Admins (und
+   Einstellungen, API-Token und Webhook der Brücke in jedem Team aller
+   Organisationen aktiver Nutzer, Liste nach <home>/bridge-teams.json für
+   die Brücke). Instanz-Admins (und
    ADMIN der gemeinsamen Organisation, interne Gruppe ADMIN) sind
    die aktiven Mitglieder (auch verschachtelt) der AD-Gruppen admin_groups
    mit Mailadresse, gelesen per ldbsearch über havora-samba-exec
@@ -37,7 +39,6 @@ HAVORA_SAMBA_EXEC (statt /usr/sbin/havora-samba-exec).
 """
 import base64
 import datetime
-import hashlib
 import json
 import os
 import pwd
@@ -56,6 +57,8 @@ CONTAINER, DMS_CONTAINER = "havora-sign-documenso", "havora-dms-paperless"
 NOT_READY = 75
 # Marke im Home nach der ersten vollständigen Einrichtung (für havora-sign-reconcile)
 DONE = "setup.done"
+# Teams mit Token und Webhook der Brücke (liest bin/bridge, neben bridge.json)
+TEAMS = "bridge-teams.json"
 # Siegel aus havora-pki (issue-seal): CA bzw. Siegel-Zwischen-CA noch nicht
 # eingerichtet
 PKI = os.environ.get("HAVORA_PKI_BIN") or "/usr/sbin/havora-pki"
@@ -383,12 +386,17 @@ def documenso(conf, bridge):
     token = bridge["documenso_token"]
     spec = {"service_email": conf["service_email"], "organisation_name": conf["organisation_name"],
             "team_name": "Verträge", "team_url": "havora-vertraege", "org_url": "havora",
-            "admins": conf["resolved_admins"], "api_token_hash": hashlib.sha512(token.encode()).hexdigest(),
+            "admins": conf["resolved_admins"], "api_token": token,
             "webhook_url": conf["webhook_url"], "webhook_secret": bridge["webhook_secret"],
             "timezone": conf["timezone"], "hide_footer": conf["hide_documenso_footer"],
             "company_details": conf["company_details"]}
-    return podman_exec(USER, CONTAINER, ["node", "--input-type=module", "-e", code], spec,
-                       workdir="/app/apps/remix")
+    result = podman_exec(USER, CONTAINER, ["node", "--input-type=module", "-e", code], spec,
+                         workdir="/app/apps/remix")
+    # Teams mit Token und Webhook der Brücke: Abgleich und Abruf gehen über alle
+    teams = [{k: t.get(k) for k in ("id", "url", "name", "organisation", "personal", "main")}
+             for t in result.get("teams") or []]
+    write_file(os.path.join(conf["home"], TEAMS), json.dumps(teams, indent=2, ensure_ascii=False) + "\n")
+    return result
 
 
 LOADER = "import sys, json; d = json.load(sys.stdin); exec(d['code'], {'SPEC': d['spec'], '__name__': 'havora'})"

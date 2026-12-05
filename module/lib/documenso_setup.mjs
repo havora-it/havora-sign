@@ -11,7 +11,8 @@
 // Eingabe:
 //   {"service_email", "organisation_name", "team_name", "team_url",
 //    "org_url", "admins": [mail] oder null (Rollen nicht anfassen),
-//    "api_token_hash" (SHA-512 hex),
+//    "api_token" (Token der Brücke aus bridge.json, in Documenso nur als
+//    SHA-512; weitere Teams mit abgeleitetem Token, siehe Abschnitt 6),
 //    "webhook_url", "webhook_secret", "timezone", "hide_footer",
 //    "company_details"}
 //
@@ -31,7 +32,10 @@
 // - Einstellungen: Deutsch, Zeitzone, TT.MM.JJJJ, Prüfprotokoll ins PDF
 //   (Entscheidung E8) und Unterzeichnungszertifikat.
 // - API-Token der Brücke (nur der Hash, wie createApiToken) und Webhook mit
-//   Secret (Klartext, Documenso sendet es im Header).
+//   Secret (Klartext, Documenso sendet es im Header) in jedem Team aller
+//   Organisationen aktiver Nutzer; Ergebnis teams: Liste für die Brücke
+//   (bridge-teams.json).
+import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 // HAVORA_DOCUMENSO_BASE nur für Tests (Ersatzmodule statt des Images)
@@ -46,6 +50,8 @@ const { generateDatabaseId } = await import(`${BASE}/lib/universal/id.js`);
 const spec = JSON.parse(readFileSync(0, 'utf-8'));
 const result = { members_added: [], admins_set: [], org_admins_set: [], org_admins_removed: [], changed: [] };
 
+// Interne Konten von Documenso (gelöschte Konten, Dienstkonto, Altlasten)
+const INTERNAL = ['deleted-account@', 'serviceaccount@', 'legacy-'];
 const EVENTS = ['DOCUMENT_SENT', 'DOCUMENT_SIGNED', 'DOCUMENT_COMPLETED', 'DOCUMENT_REJECTED',
   'DOCUMENT_CANCELLED', 'RECIPIENT_EXPIRED'];
 
@@ -157,7 +163,7 @@ async function syncOrganisationRole(member, admin) {
 
 for (const user of users) {
   // Interne Konten von Documenso (gelöschte Konten, Dienstkonto, Altlasten)
-  if (['deleted-account@', 'serviceaccount@', 'legacy-'].some(p => user.email.startsWith(p))) continue;
+  if (INTERNAL.some(p => user.email.startsWith(p))) continue;
   const admin = admins !== null && admins.includes(user.email.toLowerCase());
   if (!members.has(user.id)) {
     await addUserToOrganisation({ userId: user.id, organisationId: org.id, organisationGroups: org.groups,
@@ -184,34 +190,60 @@ for (const user of users) {
   }
 }
 
-// 6. API-Token der Brücke (Name fest, Hash abgleichen)
+// 6. API-Token und Webhook der Brücke in jedem Team. Ein Token gilt in
+// Documenso nur für sein Team, Webhooks hängen am Team: Abgedeckt sind alle
+// Teams der gemeinsamen Organisation (auch später in der Oberfläche
+// angelegte) und die Teams der übrigen Organisationen aktiver Nutzer
+// (persönliches Team), nicht die internen Konten. Token und Webhook gehören
+// dem Inhaber der Organisation (Mitglied jedes Teams, sonst lehnt die API
+// ab). Eigene Webhooks der Nutzer (andere URL) bleiben unangetastet.
 const tokenName = 'havora-sign-bridge';
-const token = await prisma.apiToken.findFirst({ where: { teamId: team.id, name: tokenName } });
-if (!token) {
-  await prisma.apiToken.create({ data: { name: tokenName, token: spec.api_token_hash, algorithm: 'SHA512',
-    expires: null, userId: service.id, teamId: team.id } });
-  result.changed.push('api_token');
-} else if (token.token !== spec.api_token_hash) {
-  await prisma.apiToken.update({ where: { id: token.id }, data: { token: spec.api_token_hash, expires: null } });
-  result.changed.push('api_token');
-}
-await prisma.apiToken.deleteMany({ where: { teamId: team.id, name: tokenName, NOT: { token: spec.api_token_hash } } });
-
-// 7. Webhook an die Brücke
-const hooks = await prisma.webhook.findMany({ where: { teamId: team.id, webhookUrl: spec.webhook_url } });
-if (hooks.length === 0) {
-  await prisma.webhook.create({ data: { webhookUrl: spec.webhook_url, eventTriggers: EVENTS,
-    secret: spec.webhook_secret, enabled: true, userId: service.id, teamId: team.id } });
-  result.changed.push('webhook');
-} else {
-  const [hook, ...extra] = hooks;
-  if (hook.secret !== spec.webhook_secret || !hook.enabled ||
-      [...hook.eventTriggers].sort().join() !== [...EVENTS].sort().join()) {
-    await prisma.webhook.update({ where: { id: hook.id },
-      data: { secret: spec.webhook_secret, enabled: true, eventTriggers: EVENTS } });
-    result.changed.push('webhook');
+const sha512 = text => createHash('sha512').update(text).digest('hex');
+// Wie team_token in lib/sign_bridge.py: Token sind in Documenso eindeutig
+const teamToken = id => 'api_' + createHmac('sha256', spec.api_token).update(`havora-sign-team:${id}`).digest('hex');
+const everyone = new Map((await prisma.user.findMany({ select: { id: true, email: true, disabled: true } }))
+  .map(u => [u.id, u]));
+const covered = [];
+for (const o of await prisma.organisation.findMany({ select: { id: true, url: true, type: true, ownerUserId: true } })) {
+  const own = everyone.get(o.ownerUserId);
+  if (!own || own.disabled || INTERNAL.some(p => own.email.startsWith(p))) continue;
+  for (const t of await prisma.team.findMany({ where: { organisationId: o.id } })) {
+    covered.push({ team: t, org: o, ownerId: own.id, main: t.id === team.id });
   }
-  for (const e of extra) await prisma.webhook.delete({ where: { id: e.id } });
+}
+covered.sort((a, b) => (b.main - a.main) || (a.team.id > b.team.id ? 1 : -1));
+result.teams = [];
+for (const { team: t, org: o, ownerId, main } of covered) {
+  const tag = main ? '' : `:${t.url}`;
+  const hash = sha512(main ? spec.api_token : teamToken(t.id));
+  const token = await prisma.apiToken.findFirst({ where: { teamId: t.id, name: tokenName } });
+  if (!token) {
+    await prisma.apiToken.create({ data: { name: tokenName, token: hash, algorithm: 'SHA512',
+      expires: null, userId: ownerId, teamId: t.id } });
+    result.changed.push(`api_token${tag}`);
+  } else if (token.token !== hash || token.userId !== ownerId || token.expires) {
+    await prisma.apiToken.update({ where: { id: token.id }, data: { token: hash, expires: null, userId: ownerId } });
+    result.changed.push(`api_token${tag}`);
+  }
+  await prisma.apiToken.deleteMany({ where: { teamId: t.id, name: tokenName, NOT: { token: hash } } });
+
+  const hooks = await prisma.webhook.findMany({ where: { teamId: t.id, webhookUrl: spec.webhook_url } });
+  if (hooks.length === 0) {
+    await prisma.webhook.create({ data: { webhookUrl: spec.webhook_url, eventTriggers: EVENTS,
+      secret: spec.webhook_secret, enabled: true, userId: ownerId, teamId: t.id } });
+    result.changed.push(`webhook${tag}`);
+  } else {
+    const [hook, ...extra] = hooks;
+    if (hook.secret !== spec.webhook_secret || !hook.enabled ||
+        [...hook.eventTriggers].sort().join() !== [...EVENTS].sort().join()) {
+      await prisma.webhook.update({ where: { id: hook.id },
+        data: { secret: spec.webhook_secret, enabled: true, eventTriggers: EVENTS } });
+      result.changed.push(`webhook${tag}`);
+    }
+    for (const e of extra) await prisma.webhook.delete({ where: { id: e.id } });
+  }
+  result.teams.push({ id: t.id, url: t.url, name: t.name, organisation: o.url,
+    personal: o.type === 'PERSONAL', main });
 }
 
 result.organisation = org.id;
