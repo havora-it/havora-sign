@@ -59,9 +59,10 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
    spätestens 15 min ist das Konto Mitglied der Organisation; Verträge **im Team
    „Verträge“** anlegen (nur dessen Vorgänge lösen die Ablage aus).
 
-### Instanz-Admins (`/admin`)
+### Admins (`/admin` und gemeinsame Organisation)
 
-Instanz-Admin von Documenso ist, wer Mitglied einer Gruppe aus
+Instanz-Admin von Documenso und zugleich **ADMIN der gemeinsamen
+Organisation** ist, wer Mitglied einer Gruppe aus
 `sign.access.admin_groups` ist (auch über verschachtelte Gruppen; nur aktive
 AD-Konten mit Mailadresse), dazu die Mailadressen aus `sign.access.admins`
 (feste Liste, Standard leer). Anmelden dürfen sich die Mitglieder beider
@@ -75,10 +76,20 @@ Gruppenlisten.
   die Mitglieder per `ldbsearch` über `havora-samba-exec` und setzt die Rolle
   ADMIN genau auf diese Konten. Ein Konto gibt es in Documenso erst nach der
   ersten Anmeldung; die Rolle folgt beim nächsten Lauf.
+- In der Organisation (ab 0.5.1) steht ein Admin in der internen Gruppe
+  ADMIN statt MEMBER. Damit darf er Teams anlegen (z. B. „Beta“) und darin
+  eigene API-Tokens und Webhooks einrichten, Mitglieder und Einstellungen der
+  Organisation verwalten. Wer die Gruppe verlässt, kommt beim nächsten Lauf
+  zurück in die Gruppe MEMBER (Teams, Tokens und Webhooks, die er angelegt
+  hat, bleiben). MANAGER, von Hand in der Oberfläche vergeben, lässt der
+  Abgleich stehen; eigene Gruppen der Organisation fasst er nicht an.
+- Inhaber der Organisation ist das Dienstkonto `havora-sign@<domain>`; es
+  bleibt immer ADMIN, auch wenn es in keiner Gruppe steht. Das gilt auch für
+  ein Konto, dem die Inhaberschaft übertragen wurde.
 - Ist das AD nicht lesbar, bleiben die Rollen unverändert; der Fehler steht im
   Zustand (`/var/lib/havora-sign/setup.json`, `havora status`).
-- Die Rolle in der Oberfläche von Documenso zu ändern hält nicht: Der nächste
-  Lauf stellt den Stand aus dem AD wieder her.
+- Die Rolle ADMIN in der Oberfläche von Documenso zu ändern hält nicht: Der
+  nächste Lauf stellt den Stand aus dem AD wieder her.
 
 ## API für andere Programme (`sign.api`, ab 0.4.0)
 

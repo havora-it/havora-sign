@@ -8,7 +8,7 @@ src=$(cd "${1:-$(dirname "$0")/..}" && pwd)
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
 	build-essential shellcheck pyflakes3 gitleaks python3-pytest python3-jinja2 python3-jsonschema \
-	python3-yaml debhelper devscripts lintian fakeroot openssl poppler-utils >/dev/null
+	python3-yaml debhelper devscripts lintian fakeroot openssl poppler-utils nodejs >/dev/null
 cp -a "$src" /build && cd /build
 sh tests/lint.sh
 python3 -m pytest -q -p no:cacheprovider tests

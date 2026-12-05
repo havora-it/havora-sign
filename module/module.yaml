@@ -50,9 +50,10 @@ directory:
       kind: access
       description: "Havora: Zugang zur elektronischen Unterschrift (havora-sign)"
       initial_members: admins
-    # Instanz-Admins von Documenso (Entscheidung Thorsten 2026-12-01): die
-    # Einrichtung (bin/setup) liest die Mitglieder aus dem AD und gleicht
-    # die Rolle ADMIN ab; Delegation = weiteres Mitglied per SAMADCON
+    # Instanz-Admins von Documenso (Entscheidung Thorsten 2026-12-01) und
+    # ab 0.5.1 ADMIN der gemeinsamen Organisation (interne Gruppe ADMIN):
+    # die Einrichtung (bin/setup) liest die Mitglieder aus dem AD und
+    # gleicht beide Rollen ab; Delegation = weiteres Mitglied per SAMADCON
     - name: {config: sign.access.admin_groups}
       kind: access
       description: "Havora: Instanz-Admins der elektronischen Unterschrift (havora-sign)"
