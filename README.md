@@ -79,6 +79,9 @@ holt der Abgleich erst nach, wenn das Konto wieder aktiv ist).
   Zeit davor holt der stündliche Abgleich nach.
 - Der Abgleich sucht in der Wurzel und in allen Dokument-Ordnern jedes Teams
   (ab 0.5.4).
+- Erstelldatum aller abgelegten Dokumente ist der Abschluss in Documenso (ab
+  0.5.5); der Abgleich korrigiert es einmal bei früher abgelegten, nur bei
+  eigenen Dokumenten.
 - Worker der Brücke und Abgleich legen nie gleichzeitig ab (Sperre
   `bridge.lock`); jeder Upload ist je Vorgang und Art (Vertrag, Prüfprotokoll,
   Anlage) im Zustand vermerkt und wird nicht wiederholt (ab 0.5.4).

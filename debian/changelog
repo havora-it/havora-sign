@@ -1,3 +1,19 @@
+havora-sign (0.5.5) unstable; urgency=medium
+
+  * Erstelldatum in Paperless = Abschluss in Documenso (completedAt,
+    Zeitzone des Kunden): Die Brücke gibt created beim Upload von Vertrag,
+    Anlagen und Prüfprotokoll mit und setzt es danach auch beim Vertrag als
+    neuer Version eines Entwurfs. Bisher las Paperless das Datum aus dem
+    Text, ohne PAPERLESS_DATE_ORDER als MDY (havora-ws 2026-12-05:
+    Prüfprotokolle mit 12. Mai statt 5. Dezember; havora-dms 0.13.3 setzt
+    die Reihenfolge jetzt nach customer.locale).
+  * Abgleich korrigiert das Erstelldatum früher abgelegter Vorgänge einmal
+    je Vorgang (Tabelle dated), nur bei Dokumenten aus dem eigenen Zustand
+    (Vertrag, Prüfprotokoll, Anlagen); gelöschte Dokumente werden
+    übersprungen.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 17:30:00 +0100
+
 havora-sign (0.5.4) unstable; urgency=medium
 
   * Abgleich findet auch Vorgänge in Ordnern: Die Suche der API v2 ohne

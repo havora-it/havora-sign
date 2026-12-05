@@ -124,6 +124,9 @@ class Queue:
             self.db.execute("""CREATE TABLE IF NOT EXISTS steps (
                 envelope TEXT NOT NULL, kind TEXT NOT NULL, task TEXT, document INTEGER, time REAL,
                 PRIMARY KEY(envelope, kind))""")
+            # Erstelldatum der eigenen Dokumente geprüft (ab 0.5.5): früher abgelegte
+            # Prüfprotokolle hatten ein falsch gelesenes Datum (MDY statt DMY)
+            self.db.execute("CREATE TABLE IF NOT EXISTS dated (envelope TEXT PRIMARY KEY, time REAL)")
         self.dir = state_dir
 
     def add(self, envelope, event, now=None):
@@ -173,6 +176,23 @@ class Queue:
         with self.lock, self.db:
             self.db.execute("INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?, ?)",
                             (envelope, kind, task, document, time.time()))
+
+    def documents(self, envelope):
+        """Eigene Paperless-Dokumente eines abgelegten Vorgangs: Vertrag, Prüfprotokoll, Anlagen."""
+        row = self.archived(envelope)
+        with self.lock:
+            extra = [r[0] for r in self.db.execute(
+                "SELECT document FROM steps WHERE envelope = ? AND kind LIKE 'extra:%' AND document IS NOT NULL",
+                (envelope,))]
+        return [d for d in ([row[0], row[1]] if row else []) + extra if d]
+
+    def dated(self, envelope):
+        with self.lock:
+            return self.db.execute("SELECT 1 FROM dated WHERE envelope = ?", (envelope,)).fetchone() is not None
+
+    def mark_dated(self, envelope):
+        with self.lock, self.db:
+            self.db.execute("INSERT OR REPLACE INTO dated VALUES (?, ?)", (envelope, time.time()))
 
     def set_meta(self, key, value):
         with self.lock, self.db:
@@ -439,8 +459,16 @@ class Paperless:
         hit = self.one(f"/{kind}/", name__iexact=name)
         return hit["id"] if hit else None
 
-    def upload(self, content, filename, title, correspondent, document_type, tags):
-        return self.wait(self.post(content, filename, title, correspondent, document_type, tags))
+    def upload(self, content, filename, title, correspondent, document_type, tags, created=None):
+        return self.wait(self.post(content, filename, title, correspondent, document_type, tags, created))
+
+    def set_created(self, doc_id, date):
+        """Erstelldatum (JJJJ-MM-TT) setzen, wenn es abweicht; True bei Änderung."""
+        current = (self.call("GET", f"/documents/{doc_id}/", fields="id,created").get("created") or "")[:10]
+        if current == date:
+            return False
+        self.call("PATCH", f"/documents/{doc_id}/", {"created": date})
+        return True
 
     def exists(self, doc_id):
         try:
@@ -451,9 +479,13 @@ class Paperless:
             raise
         return True
 
-    def post(self, content, filename, title, correspondent, document_type, tags):
-        """Hochladen ohne zu warten; Ergebnis: Task-ID."""
+    def post(self, content, filename, title, correspondent, document_type, tags, created=None):
+        """Hochladen ohne zu warten; Ergebnis: Task-ID. created (JJJJ-MM-TT): Erstelldatum, sonst
+        liest Paperless es aus dem Text (Prüfprotokoll: „05.12.2026“ wurde ohne
+        PAPERLESS_DATE_ORDER zum 12. Mai)."""
         fields = [("title", title)] + [("tags", str(t)) for t in tags]
+        if created:
+            fields.append(("created", created))
         if correspondent:
             fields.append(("correspondent", str(correspondent)))
         if document_type:
@@ -768,6 +800,8 @@ class Bridge:
         tags = [t for t in tags if t]
         doc_type = self.pl.id_of("document_types", self.conf["document_type"])
         audit_type = self.pl.id_of("document_types", self.conf["audit_document_type"])
+        # Erstelldatum aller Dokumente: Abschluss in Documenso (Ortszeit)
+        signed_on = local_date(env.get("completedAt"), tz)
 
         # Schon abgelegt (z. B. Zustand verloren): über das Feld finden, Vertrag
         # und Prüfprotokoll getrennt nach Dokumenttyp (Schlüssel Vorgang + Art,
@@ -794,21 +828,24 @@ class Bridge:
                     self.queue.set_step(envelope_id, "main", None, main_id)
             if main_id is None:
                 main_id = self.uploaded(envelope_id, "main", lambda: self.pl.post(
-                    signed[0], fname, title, correspondent, doc_type, tags))
+                    signed[0], fname, title, correspondent, doc_type, tags, signed_on))
             extra_ids = [self.uploaded(envelope_id, f"extra:{n}", lambda e=extra, i=item: self.pl.post(
                 e, safe_name(i.get("title") or "anlage") + ".pdf", f"{title} – {i.get('title') or 'Anlage'}",
-                correspondent, doc_type, tags)) for n, (extra, item) in enumerate(zip(signed[1:], items[1:]), 1)]
+                correspondent, doc_type, tags, signed_on)) for n, (extra, item) in enumerate(zip(signed[1:], items[1:]), 1)]
         # Volltext ohne Platzhalter (Suche in Paperless), vor Feldern und Notiz:
         # bei Wiederholung nach einem Fehler idempotent
         for doc_id in [main_id] + extra_ids:
             self.pl.strip_placeholders(doc_id)
         audit_id = self.uploaded(envelope_id, "audit", lambda: self.pl.post(
             audit, safe_name(title) + "-pruefprotokoll.pdf", f"Prüfprotokoll – {title}", correspondent,
-            audit_type, [t for t in tags if t]))
+            audit_type, [t for t in tags if t], signed_on))
+        # Auch Vertrag als neue Version eines Entwurfs bzw. früher hochgeladene
+        if signed_on:
+            for doc_id in [main_id] + extra_ids + [audit_id]:
+                self.pl.set_created(doc_id, signed_on)
         values = {"Signaturstatus": "unterzeichnet", "Signatur-Vorgang": envelope_id,
                   "Unterzeichner": signer_text(env.get("recipients") or [], tz),
                   "Prüfprotokoll": [audit_id]}
-        signed_on = local_date(env.get("completedAt"), tz)
         if signed_on:
             values["Unterzeichnet am"] = signed_on
         if ext.get("vertrag"):
@@ -825,9 +862,34 @@ class Bridge:
             self.pl.note(main_id, "Sichtprüfung: Unter Feldern lag Text der Vorlage, der im unterschriebenen "
                          "PDF verdeckt sein kann. Bitte das Original prüfen: " + "; ".join(warnings))
         self.queue.mark_archived(envelope_id, main_id, audit_id, ",".join(digests), warnings)
+        self.queue.mark_dated(envelope_id)
         log(f"abgelegt: Vorgang {envelope_id} → Paperless #{main_id}, Prüfprotokoll #{audit_id}"
             + (f", {len(warnings)} Warnung(en) der Sichtprüfung" if warnings else ""))
         return main_id
+
+    def redate(self, completed):
+        """Erstelldatum der eigenen Dokumente (aus dem Zustand der Brücke, nie fremde) auf den
+        Abschluss in Documenso setzen, einmal je Vorgang. Vor 0.5.5 las Paperless es aus dem Text
+        (Prüfprotokoll MDY statt DMY: 12. Mai statt 5. Dezember)."""
+        tz = self.conf.get("timezone") or "Europe/Berlin"
+        changed = 0
+        for env in completed:
+            eid, date = env.get("id"), local_date(env.get("completedAt"), tz)
+            if not eid or not date or not self.queue.archived(eid) or self.queue.dated(eid):
+                continue
+            ok = True
+            for doc_id in self.queue.documents(eid):
+                try:
+                    changed += self.pl.set_created(doc_id, date)
+                except BridgeError as e:
+                    if isinstance(e, Unreachable):
+                        raise
+                    if e.code != 404:   # 404: Dokument gelöscht, nichts zu korrigieren
+                        log(f"FEHLER Erstelldatum Vorgang {eid}, Dokument #{doc_id}: {e}")
+                        ok = False
+            if ok:
+                self.queue.mark_dated(eid)
+        return changed
 
     def run_due(self):
         with self.lock:
@@ -849,11 +911,13 @@ class Bridge:
 
     def _reconcile(self):
         found = 0
-        for env in self.doc.find("COMPLETED"):
+        completed = self.doc.find("COMPLETED")
+        for env in completed:
             eid = env.get("id")
             if eid and not self.queue.archived(eid):
                 self.queue.add(eid, "RECONCILE")
                 found += 1
+        redated = self.redate(completed)
         self.run_due()
         # Volltext abgelegter Verträge ohne Platzhalter (auch aus havora-sign
         # < 0.1.2 oder wenn Paperless den Text später neu gesetzt hat)
@@ -872,6 +936,7 @@ class Bridge:
                                           "stuck": stuck})
         failed = list(getattr(self.doc, "failed", []) or [])
         log(f"Abgleich: {found} nachgezogen, {len(stuck)} hängen beim Versiegeln"
+            + (f", Erstelldatum bei {redated} Dokument(en) korrigiert" if redated else "")
             + (f", {len(failed)} Team(s) nicht lesbar" if failed else ""))
         if failed:
             # Übrige Teams sind abgeglichen; die Unit zeigt den Fehler trotzdem an

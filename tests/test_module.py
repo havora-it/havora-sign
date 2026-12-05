@@ -526,9 +526,10 @@ class FakePaperless:
     def one(self, path, **q):
         return None
 
-    def post(self, content, filename, title, correspondent, document_type, tags):
+    def post(self, content, filename, title, correspondent, document_type, tags, created=None):
         new = 100 + len(self.docs)
-        self.docs[new] = {"title": title, "type": document_type, "corr": correspondent, "fields": {}, "tags": tags}
+        self.docs[new] = {"title": title, "type": document_type, "corr": correspondent, "fields": {}, "tags": tags,
+                          "created": created}
         self.uploads.append(new)
         return f"task-{new}"
 
@@ -537,6 +538,16 @@ class FakePaperless:
 
     def exists(self, doc_id):
         return doc_id in self.docs
+
+    def set_created(self, doc_id, date):
+        if doc_id not in self.docs:
+            e = sign_bridge.BridgeError("HTTP 404")
+            e.code = 404
+            raise e
+        changed = self.docs[doc_id].get("created") != date
+        self.docs[doc_id]["created"] = date
+        self.patched_created = getattr(self, "patched_created", []) + ([doc_id] if changed else [])
+        return changed
 
     def new_version(self, doc_id, content, filename):
         self.versions.append(doc_id)
@@ -1155,3 +1166,54 @@ def test_find_includes_folders(tmp_path, monkeypatch):
     api.owned = {}
     assert "env_beta" in [e["id"] for e in doc.find("COMPLETED")]
     assert (5, "/folder") in api.calls
+
+
+
+# --- Erstelldatum (havora-ws 2026-12-05: Prüfprotokolle mit 12. Mai statt 5. Dezember) ----
+def test_upload_sets_created_from_completion(tmp_path):
+    """Vertrag, Anlage und Prüfprotokoll bekommen beim Upload created = Abschluss in Documenso (Ortszeit)."""
+    pl = FakePaperless()
+    doc = FakeDocumenso()
+    doc.env = dict(doc.env, completedAt="2026-12-04T23:30:00Z",   # 5.12. in Berlin
+                   envelopeItems=[{"id": "item_1", "title": "Vertrag"}, {"id": "item_2", "title": "Anlage"}])
+    q = sign_bridge.Queue(str(tmp_path / "s"))
+    with redirect_stdout(io.StringIO()):
+        sign_bridge.Bridge(bridge_conf(tmp_path), q, doc, pl).archive("envelope_abc")
+    assert len(pl.uploads) == 3
+    assert {pl.docs[d]["created"] for d in pl.uploads} == {"2026-12-05"}
+    assert q.dated("envelope_abc")
+
+
+def test_post_sends_created_field(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(sign_bridge, "request", lambda method, url, headers, data=None, timeout=60, raw=False:
+                        sent.update(data=data) or "task-1")
+    pl = sign_bridge.Paperless({"paperless_url": "http://x", "paperless_token": "t"})
+    pl.post(b"%PDF", "a.pdf", "A", None, 2, [1], "2026-12-05")
+    assert b'name="created"\r\n\r\n2026-12-05\r\n' in sent["data"]
+
+
+def test_reconcile_fixes_created_of_own_documents_only(tmp_path):
+    """Früher abgelegt (0.5.4, falsches Datum): Der Abgleich korrigiert genau die eigenen Dokumente,
+    einmal; fremde Dokumente und gelöschte bleiben unberührt."""
+    pl = FakePaperless()
+    q = sign_bridge.Queue(str(tmp_path / "s"))
+    b = sign_bridge.Bridge(bridge_conf(tmp_path), q, FakeDocumenso(), pl)
+    own = pl.post(b"x", "v.pdf", "Vertrag", 5, 10, [1], "2026-05-12")
+    audit = pl.post(b"y", "p.pdf", "Prüfprotokoll", 5, 11, [1], "2026-05-12")
+    foreign = pl.post(b"z", "f.pdf", "Fremd", 5, 10, [1], "2026-05-12")
+    gone = 999
+    own, audit, foreign = (pl.wait(t) for t in (own, audit, foreign))
+    q.mark_archived("envelope_abc", own, audit, "abc", [])
+    q.set_step("envelope_abc", "extra:1", None, gone)
+    with redirect_stdout(io.StringIO()) as out:
+        b.reconcile()
+    assert pl.docs[own]["created"] == pl.docs[audit]["created"] == "2026-11-11"
+    assert pl.docs[foreign]["created"] == "2026-05-12"
+    assert "Erstelldatum bei 2 Dokument(en) korrigiert" in out.getvalue()
+    # Einmal je Vorgang: danach keine Abfragen mehr
+    pl.patched_created = []
+    pl.docs[own]["created"] = "2000-01-01"
+    with redirect_stdout(io.StringIO()):
+        b.reconcile()
+    assert pl.patched_created == [] and q.dated("envelope_abc")
