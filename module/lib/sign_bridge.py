@@ -37,6 +37,7 @@ Grundsätze:
   sichtpruefung-warnung und in havora status.
 """
 import datetime
+import fcntl
 import hashlib
 import hmac
 import json
@@ -76,6 +77,10 @@ class BridgeError(Exception):
     code = None  # HTTP-Status, falls Documenso bzw. Paperless geantwortet hat
 
 
+class TaskOpen(BridgeError):
+    """Paperless verarbeitet ein hochgeladenes Dokument noch: später erneut, nicht noch einmal hochladen."""
+
+
 class Unreachable(BridgeError):
     """Dienst antwortet nicht (Verbindung abgelehnt, Zeitüberschreitung, 502–504),
     z. B. weil Documenso bzw. Paperless gerade (neu) startet."""
@@ -111,6 +116,15 @@ class Queue:
                 envelope TEXT PRIMARY KEY, document INTEGER, audit INTEGER, sha256 TEXT, time REAL,
                 warnings TEXT)""")
             self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+            # Uploads je Vorgang und Art (main, audit, extra:<n>): Task vor dem
+            # Warten vermerkt, Dokument danach. Ein zweiter Versuch nimmt das
+            # vorhandene Dokument bzw. wartet auf den laufenden Task, statt
+            # noch einmal hochzuladen (havora-ws 2026-12-05: Vertrag und
+            # Prüfprotokoll doppelt)
+            self.db.execute("""CREATE TABLE IF NOT EXISTS steps (
+                envelope TEXT NOT NULL, kind TEXT NOT NULL, task TEXT, document INTEGER, time REAL,
+                PRIMARY KEY(envelope, kind))""")
+        self.dir = state_dir
 
     def add(self, envelope, event, now=None):
         now = now or time.time()
@@ -150,6 +164,16 @@ class Queue:
             self.db.execute("INSERT OR REPLACE INTO archived VALUES (?, ?, ?, ?, ?, ?)",
                             (envelope, document, audit, sha256, time.time(), json.dumps(warnings)))
 
+    def step(self, envelope, kind):
+        with self.lock:
+            return self.db.execute("SELECT task, document FROM steps WHERE envelope = ? AND kind = ?",
+                                   (envelope, kind)).fetchone()
+
+    def set_step(self, envelope, kind, task, document):
+        with self.lock, self.db:
+            self.db.execute("INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?, ?)",
+                            (envelope, kind, task, document, time.time()))
+
     def set_meta(self, key, value):
         with self.lock, self.db:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(value)))
@@ -166,6 +190,40 @@ class Queue:
             meta = {k: json.loads(v) for k, v in self.db.execute("SELECT key, value FROM meta")}
         return {"pending": counts.get("pending", 0), "failed": counts.get("failed", 0),
                 "done": counts.get("done", 0), "failed_errors": failed, "visual_warnings": warn, **meta}
+
+
+class FileLock:
+    """Gemeinsame Sperre (flock) für alles, was ablegt: Worker der Brücke
+    (serve) und Abgleich (reconcile, eigener Prozess) arbeiten dieselbe
+    Warteschlange ab. Ohne Sperre legten beide denselben Vorgang ab
+    (havora-ws 2026-12-05: Paperless #1/#3 und #2/#4). Im Prozess
+    wiederverwendbar (Abgleich ruft run_due)."""
+
+    def __init__(self, path):
+        self.path, self.depth, self.fd = path, 0, None
+        self.mutex = threading.RLock()
+
+    def __enter__(self):
+        self.mutex.acquire()
+        if self.depth == 0:
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except BaseException:
+                os.close(fd)
+                self.mutex.release()
+                raise
+            self.fd = fd
+        self.depth += 1
+        return self
+
+    def __exit__(self, *exc):
+        self.depth -= 1
+        if self.depth == 0:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            os.close(self.fd)
+            self.fd = None
+        self.mutex.release()
 
 
 # --- HTTP ---------------------------------------------------------------------
@@ -285,6 +343,24 @@ class Documenso:
         return self.get(f"/envelope/{urllib.parse.quote(envelope_id)}/audit-log/download", raw=True,
                         team=self.team_of.get(envelope_id))
 
+    def folders(self, team, max_pages=20):
+        """IDs aller Dokument-Ordner eines Teams (auch Unterordner). Die Suche nach
+        Vorgängen sieht ohne folderId nur die Wurzel (havora-ws 2026-12-05: beta-2
+        lag in einem Ordner von Team „Beta“ und fehlte im Abgleich)."""
+        out = []
+        for page in range(1, max_pages + 1):
+            try:
+                data = self.get("/folder", team=team, type="DOCUMENT", page=page, perPage=50)
+            except BridgeError as e:
+                if isinstance(e, Unreachable) or e.code not in (400, 404, 405):
+                    raise
+                return out    # Documenso ohne Ordner-API
+            items = data.get("data") or []
+            out += [f["id"] for f in items if f.get("id")]
+            if page >= (data.get("totalPages") or 1) or not items:
+                break
+        return out
+
     def find(self, status, max_pages=20):
         """Vorgänge mit diesem Status aus allen Teams. Fehler eines weiteren Teams
         (z. B. Token in der Oberfläche gelöscht) bremsen die anderen nicht: Sie
@@ -292,18 +368,20 @@ class Documenso:
         out, seen, self.failed = [], set(), []
         for team, _ in self.teams():
             try:
-                for page in range(1, max_pages + 1):
-                    data = self.get("/envelope", team=team, type="DOCUMENT", status=status, page=page,
-                                    perPage=50)
-                    items = data.get("data") or []
-                    for env in items:
-                        # Derselbe Vorgang kann über mehrere Tokens sichtbar sein (Eigentümer)
-                        if env.get("id") and env["id"] not in seen:
-                            seen.add(env["id"])
-                            self.team_of[env["id"]] = self._team_key(env, team)
-                            out.append(env)
-                    if page >= (data.get("totalPages") or 1) or not items:
-                        break
+                for folder in [None] + self.folders(team):
+                    where = {"folderId": folder} if folder else {}
+                    for page in range(1, max_pages + 1):
+                        data = self.get("/envelope", team=team, type="DOCUMENT", status=status, page=page,
+                                        perPage=50, **where)
+                        items = data.get("data") or []
+                        for env in items:
+                            # Derselbe Vorgang kann über mehrere Tokens sichtbar sein (Eigentümer)
+                            if env.get("id") and env["id"] not in seen:
+                                seen.add(env["id"])
+                                self.team_of[env["id"]] = self._team_key(env, team)
+                                out.append(env)
+                        if page >= (data.get("totalPages") or 1) or not items:
+                            break
             except BridgeError as e:
                 if team is None or isinstance(e, Unreachable):
                     raise
@@ -362,15 +440,27 @@ class Paperless:
         return hit["id"] if hit else None
 
     def upload(self, content, filename, title, correspondent, document_type, tags):
+        return self.wait(self.post(content, filename, title, correspondent, document_type, tags))
+
+    def exists(self, doc_id):
+        try:
+            self.call("GET", f"/documents/{doc_id}/", fields="id")
+        except BridgeError as e:
+            if e.code == 404:
+                return False
+            raise
+        return True
+
+    def post(self, content, filename, title, correspondent, document_type, tags):
+        """Hochladen ohne zu warten; Ergebnis: Task-ID."""
         fields = [("title", title)] + [("tags", str(t)) for t in tags]
         if correspondent:
             fields.append(("correspondent", str(correspondent)))
         if document_type:
             fields.append(("document_type", str(document_type)))
         body, ctype = multipart(fields, [("document", filename, content)])
-        task = request("POST", self.url + "/documents/post_document/", {**self.headers, "Content-Type": ctype},
+        return request("POST", self.url + "/documents/post_document/", {**self.headers, "Content-Type": ctype},
                        data=body, timeout=300)
-        return self.wait(task)
 
     def wait(self, task, timeout=600):
         end = time.time() + timeout
@@ -398,7 +488,7 @@ class Paperless:
                         return int(data["duplicate_of"])
                     raise BridgeError(f"Paperless: Verarbeitung gescheitert: {(text or '')[:200]}")
             time.sleep(3)
-        raise BridgeError("Paperless: Verarbeitung dauert zu lange (Task offen)")
+        raise TaskOpen("Paperless: Verarbeitung dauert zu lange (Task offen)")
 
     def set_fields(self, doc_id, values, add_tags=()):
         doc = self.call("GET", f"/documents/{doc_id}/")
@@ -598,6 +688,7 @@ class Bridge:
         self.conf, self.queue = conf, queue
         self.doc = documenso or Documenso(conf)
         self.pl = paperless or Paperless(conf)
+        self.lock = FileLock(os.path.join(getattr(queue, "dir", conf["state_dir"]), "bridge.lock"))
 
     def process(self, envelope_id, event):
         if event in ARCHIVE_EVENTS:
@@ -610,7 +701,38 @@ class Bridge:
             self.pl.set_fields(d["id"], {"Signaturstatus": status})
         return len(docs)
 
+    def uploaded(self, envelope_id, kind, post):
+        """Dokument einer Art (main, audit, extra:<n>) eines Vorgangs genau einmal hochladen.
+
+        Schon hochgeladen und vorhanden: dieses. Task vermerkt, aber nicht fertig
+        (Abbruch, Paperless verarbeitet noch): auf ihn warten statt neu hochladen;
+        noch offen → TaskOpen (später erneut). Nur ein gescheiterter Task wird
+        wiederholt."""
+        row = self.queue.step(envelope_id, kind)
+        if row and row[1] and self.pl.exists(row[1]):
+            return row[1]
+        if row and row[0]:
+            try:
+                doc = self.pl.wait(row[0])
+                self.queue.set_step(envelope_id, kind, row[0], doc)
+                return doc
+            except TaskOpen:
+                raise
+            except BridgeError as e:
+                if isinstance(e, Unreachable):
+                    raise
+                log(f"Vorgang {envelope_id} ({kind}): früherer Upload gescheitert, neu: {e}")
+        task = post()
+        self.queue.set_step(envelope_id, kind, task, None)
+        doc = self.pl.wait(task)
+        self.queue.set_step(envelope_id, kind, task, doc)
+        return doc
+
     def archive(self, envelope_id):
+        with self.lock:
+            return self._archive(envelope_id)
+
+    def _archive(self, envelope_id):
         if self.queue.archived(envelope_id):
             return "schon abgelegt"
         env = self.doc.envelope(envelope_id)
@@ -647,30 +769,42 @@ class Bridge:
         doc_type = self.pl.id_of("document_types", self.conf["document_type"])
         audit_type = self.pl.id_of("document_types", self.conf["audit_document_type"])
 
-        # Schon abgelegt (z. B. Zustand verloren): über das Feld finden
+        # Schon abgelegt (z. B. Zustand verloren): über das Feld finden, Vertrag
+        # und Prüfprotokoll getrennt nach Dokumenttyp (Schlüssel Vorgang + Art,
+        # nicht die Prüfsumme: das Prüfprotokoll hat je Abruf einen anderen
+        # Zeitstempel)
         existing = self.pl.by_field("Signatur-Vorgang", envelope_id)
-        main_id = existing[0]["id"] if existing else None
+        audits = [d["id"] for d in existing if audit_type and d.get("document_type") == audit_type]
+        mains = [d["id"] for d in existing if d["id"] not in audits]
+        main_id = mains[0] if mains else None
+        if main_id is not None and not self.queue.step(envelope_id, "main"):
+            self.queue.set_step(envelope_id, "main", None, main_id)
+        if audits and not self.queue.step(envelope_id, "audit"):
+            self.queue.set_step(envelope_id, "audit", None, audits[0])
+        fname = safe_name(title) + ".pdf"
+        extra_ids = []
         if main_id is None:
-            draft = None
-            if ext.get("vertrag"):
+            draft, row = None, self.queue.step(envelope_id, "main")
+            if ext.get("vertrag") and not row:
                 drafts = [d for d in self.pl.by_field("Vertragsnummer", ext["vertrag"])]
                 draft = drafts[0]["id"] if len(drafts) == 1 else None
-            fname = safe_name(title) + ".pdf"
             if draft and len(signed) == 1:
                 main_id = self.pl.new_version(draft, signed[0], fname)
+                if main_id is not None:
+                    self.queue.set_step(envelope_id, "main", None, main_id)
             if main_id is None:
-                main_id = self.pl.upload(signed[0], fname, title, correspondent, doc_type, tags)
-            extra_ids = [self.pl.upload(extra, safe_name(item.get("title") or "anlage") + ".pdf",
-                                        f"{title} – {item.get('title') or 'Anlage'}", correspondent, doc_type, tags)
-                         for extra, item in zip(signed[1:], items[1:])]
-        else:
-            extra_ids = []
+                main_id = self.uploaded(envelope_id, "main", lambda: self.pl.post(
+                    signed[0], fname, title, correspondent, doc_type, tags))
+            extra_ids = [self.uploaded(envelope_id, f"extra:{n}", lambda e=extra, i=item: self.pl.post(
+                e, safe_name(i.get("title") or "anlage") + ".pdf", f"{title} – {i.get('title') or 'Anlage'}",
+                correspondent, doc_type, tags)) for n, (extra, item) in enumerate(zip(signed[1:], items[1:]), 1)]
         # Volltext ohne Platzhalter (Suche in Paperless), vor Feldern und Notiz:
         # bei Wiederholung nach einem Fehler idempotent
         for doc_id in [main_id] + extra_ids:
             self.pl.strip_placeholders(doc_id)
-        audit_id = self.pl.upload(audit, safe_name(title) + "-pruefprotokoll.pdf", f"Prüfprotokoll – {title}",
-                                  correspondent, audit_type, [t for t in tags if t])
+        audit_id = self.uploaded(envelope_id, "audit", lambda: self.pl.post(
+            audit, safe_name(title) + "-pruefprotokoll.pdf", f"Prüfprotokoll – {title}", correspondent,
+            audit_type, [t for t in tags if t]))
         values = {"Signaturstatus": "unterzeichnet", "Signatur-Vorgang": envelope_id,
                   "Unterzeichner": signer_text(env.get("recipients") or [], tz),
                   "Prüfprotokoll": [audit_id]}
@@ -696,6 +830,10 @@ class Bridge:
         return main_id
 
     def run_due(self):
+        with self.lock:
+            self._run_due()
+
+    def _run_due(self):
         for row_id, envelope, event, received, attempts in self.queue.due():
             try:
                 self.process(envelope, event)
@@ -705,6 +843,11 @@ class Bridge:
                 self.queue.retry(row_id, received, attempts, e)
 
     def reconcile(self):
+        # Ganzer Lauf unter der Sperre: Der Worker der Brücke legt derweil nicht ab
+        with self.lock:
+            return self._reconcile()
+
+    def _reconcile(self):
         found = 0
         for env in self.doc.find("COMPLETED"):
             eid = env.get("id")

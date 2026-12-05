@@ -515,7 +515,8 @@ class FakePaperless:
         self.drafts = {}
 
     def by_field(self, name, value):
-        return [{"id": i} for i, d in self.docs.items() if d["fields"].get(name) == value] + \
+        return [{"id": i, "document_type": d.get("type")} for i, d in self.docs.items()
+                if d["fields"].get(name) == value] + \
             ([{"id": self.drafts[value]}] if name == "Vertragsnummer" and value in self.drafts else [])
 
     def id_of(self, kind, name):
@@ -525,11 +526,17 @@ class FakePaperless:
     def one(self, path, **q):
         return None
 
-    def upload(self, content, filename, title, correspondent, document_type, tags):
+    def post(self, content, filename, title, correspondent, document_type, tags):
         new = 100 + len(self.docs)
         self.docs[new] = {"title": title, "type": document_type, "corr": correspondent, "fields": {}, "tags": tags}
         self.uploads.append(new)
-        return new
+        return f"task-{new}"
+
+    def wait(self, task):
+        return int(task.split("-")[1])
+
+    def exists(self, doc_id):
+        return doc_id in self.docs
 
     def new_version(self, doc_id, content, filename):
         self.versions.append(doc_id)
@@ -658,7 +665,8 @@ class TeamApi:
 
     def __init__(self, base):
         self.tokens = {base: "haupt", sign_bridge.team_token(base, 5): 5, sign_bridge.team_token(base, 4): 4}
-        self.envs = {"haupt": [], 5: [{"id": "env_beta", "status": "COMPLETED", "teamId": 5,
+        # env_beta liegt in einem Ordner (wie beta-2 auf havora-ws): nur mit folderId gelistet
+        self.envs = {"haupt": [], 5: [{"id": "env_beta", "status": "COMPLETED", "teamId": 5, "folderId": "f1",
                                        "envelopeItems": [{"id": 51}]}],
                      4: [{"id": "env_pers", "status": "COMPLETED", "teamId": 4, "envelopeItems": [{"id": 41}]}]}
         # Wie Documenso: Das Dienstkonto (Haupt-Token) hat env_beta angelegt und sieht es als Eigentümer
@@ -681,9 +689,13 @@ class TeamApi:
         items = {str(i["id"]): e for e in self.envs[team] for i in e["envelopeItems"]}
         visible = dict(own, **{e["id"]: e for t in self.envs.values() for e in t
                                if e["id"] in self.owned.get(team, [])})
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        if path == "/folder":
+            folders = sorted({e.get("folderId") for e in self.envs[team]} - {None})
+            return {"data": [{"id": f} for f in folders], "totalPages": 1}
         if path == "/envelope":
-            status = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["status"][0]
-            data = [e for e in visible.values() if e["status"] == status]
+            status, folder = query["status"][0], query.get("folderId", [None])[0]
+            data = [e for e in visible.values() if e["status"] == status and e.get("folderId") == folder]
             return {"data": data, "totalPages": 1}
         if path.endswith("/audit-log/download"):
             return b"audit" if path.split("/")[2] in own else fail(404)
@@ -980,7 +992,7 @@ def test_reconcile_documenso_startet(tmp_path):
     done = subprocess.run([sys.executable, str(MODULE / "bin/bridge"), "reconcile"], env=env,
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
-    assert "WARNUNG Abgleich übersprungen, Dienst nicht erreichbar: GET /api/v2/envelope" in done.stderr
+    assert "WARNUNG Abgleich übersprungen, Dienst nicht erreichbar: GET /api/v2/" in done.stderr
     # 502–504 zählen wie nicht erreichbar, andere HTTP-Fehler nicht
     for code, error in ((503, sign_bridge.Unreachable), (401, sign_bridge.BridgeError)):
         exc = urllib.error.HTTPError("http://x/api/v2/envelope", code, "x", {}, io.BytesIO(b""))
@@ -1040,3 +1052,106 @@ def test_postinst_restarts_bridge_on_upgrade(tmp_path):
     calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
     want = ["try-restart havora-sign-bridge.service"] if os.path.isdir("/run/systemd/system") else []
     assert calls == want
+
+
+
+# --- Gleichzeitige Läufe und Wiederholung (havora-ws 2026-12-05: Ablage doppelt) -----
+class SlowPaperless(FakePaperless):
+    """Paperless, das hochgeladene Dokumente erst nach einer Weile fertig meldet (Task läuft)."""
+
+    def __init__(self, delay=0.3):
+        super().__init__()
+        self.delay, self.mutex = delay, threading.Lock()
+
+    def post(self, *a, **k):
+        import time as _time
+        _time.sleep(self.delay)   # Upload dauert: Ohne Sperre laden beide Läufe hoch
+        with self.mutex:
+            return super().post(*a, **k)
+
+    def wait(self, task):
+        import time as _time
+        _time.sleep(self.delay)
+        return super().wait(task)
+
+
+def test_parallel_worker_and_reconcile_archive_once(tmp_path):
+    """Worker der Brücke (serve) und Abgleich (eigener Prozess, hier eigene Queue-Verbindung) laufen
+    gleichzeitig über denselben Vorgang: genau ein Vertrag und ein Prüfprotokoll."""
+    pl = SlowPaperless()
+    conf = bridge_conf(tmp_path)
+    q1, q2 = sign_bridge.Queue(conf["state_dir"]), sign_bridge.Queue(conf["state_dir"])
+    worker = sign_bridge.Bridge(conf, q1, FakeDocumenso(), pl)
+    other = sign_bridge.Bridge(conf, q2, FakeDocumenso(), pl)
+    q1.add("envelope_abc", "DOCUMENT_COMPLETED")
+    errors = []
+
+    def run(fn):
+        try:
+            with redirect_stdout(io.StringIO()):
+                fn()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+    threads = [threading.Thread(target=run, args=(f,)) for f in (other.reconcile, worker.run_due, worker.run_due)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert not errors and len(pl.uploads) == 2
+    assert q1.archived("envelope_abc") == q2.archived("envelope_abc")
+
+
+def test_lock_is_shared_between_processes(tmp_path):
+    """Die Sperre gilt über Prozesse: ein zweiter Prozess wartet, solange der erste sie hält."""
+    lock = sign_bridge.FileLock(str(tmp_path / "bridge.lock"))
+    code = ("import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_RDWR); "
+            "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)")
+    with lock:
+        with lock:  # im selben Prozess wiederverwendbar
+            held = subprocess.run([sys.executable, "-c", code, str(tmp_path / "bridge.lock")],
+                                  capture_output=True, timeout=30)
+    assert held.returncode != 0 and b"BlockingIOError" in held.stderr
+    free = subprocess.run([sys.executable, "-c", code, str(tmp_path / "bridge.lock")], capture_output=True,
+                          timeout=30)
+    assert free.returncode == 0
+
+
+def test_open_task_not_uploaded_again(tmp_path):
+    """Abbruch nach dem Hochladen (Task läuft noch): kein zweiter Upload, später das fertige Dokument."""
+    q = sign_bridge.Queue(str(tmp_path / "s"))
+    pl = FakePaperless()
+    b = sign_bridge.Bridge(bridge_conf(tmp_path), q, FakeDocumenso(), pl)
+    task = pl.post(b"x", "v.pdf", "Vertrag", 5, 10, [1])
+    q.set_step("envelope_abc", "main", task, None)
+    wait = pl.wait
+    pl.wait = lambda t: (_ for _ in ()).throw(sign_bridge.TaskOpen("offen")) if t == task else wait(t)
+    with pytest.raises(sign_bridge.TaskOpen):
+        b.archive("envelope_abc")
+    assert len(pl.uploads) == 1 and not q.archived("envelope_abc")
+    pl.wait = wait
+    with redirect_stdout(io.StringIO()):
+        main = b.archive("envelope_abc")
+    # Vertrag aus dem ersten Upload, nur das Prüfprotokoll neu
+    assert main == pl.uploads[0] and len(pl.uploads) == 2
+
+
+def test_state_lost_reuses_contract_and_audit(tmp_path):
+    """Zustand verloren (neue Warteschlange): Vertrag und Prüfprotokoll werden über Vorgang + Dokumenttyp
+    gefunden, nicht über die Prüfsumme (Prüfprotokoll hat je Abruf einen anderen Zeitstempel)."""
+    pl = FakePaperless()
+    with redirect_stdout(io.StringIO()):
+        sign_bridge.Bridge(bridge_conf(tmp_path), sign_bridge.Queue(str(tmp_path / "a")), FakeDocumenso(),
+                           pl).archive("envelope_abc")
+    assert len(pl.uploads) == 2
+    conf = dict(bridge_conf(tmp_path), state_dir=str(tmp_path / "b"))
+    with redirect_stdout(io.StringIO()):
+        main = sign_bridge.Bridge(conf, sign_bridge.Queue(conf["state_dir"]), FakeDocumenso(),
+                                  pl).archive("envelope_abc")
+    assert len(pl.uploads) == 2 and main == pl.uploads[0]
+
+
+def test_find_includes_folders(tmp_path, monkeypatch):
+    api, doc = team_documenso(tmp_path, monkeypatch, TEAMS)
+    api.owned = {}
+    assert "env_beta" in [e["id"] for e in doc.find("COMPLETED")]
+    assert (5, "/folder") in api.calls
