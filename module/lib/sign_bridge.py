@@ -10,6 +10,14 @@ reconcile  Abgleich (havora-sign-reconcile.timer, stündlich): fertige
            hängendes Versiegeln erkennen (alle unterschrieben, Vorgang
            > 2 h nicht fertig, z. B. Zeitstempeldienst aus).
 
+Teams: Ein API-Token von Documenso gilt nur für ein Team. bin/setup legt
+in jedem Team aller Organisationen (gemeinsame Organisation und persönliche
+Teams der Nutzer, nicht in internen Konten) ein Token und den Webhook der
+Brücke an und schreibt die Liste nach bridge-teams.json neben bridge.json.
+Das Haupt-Team (havora-vertraege) nutzt das Token aus bridge.json, jedes
+weitere ein davon abgeleitetes (team_token). Abgleich und Abruf gehen über
+alle Teams der Liste; sie wird bei jedem Zugriff neu gelesen.
+
 Grundsätze:
 - Den Inhalt eines Webhooks nie loggen und nicht speichern: Er enthält die
   Signier-Tokens aller Empfänger. Gespeichert werden nur Vorgangs-ID und
@@ -65,7 +73,7 @@ PLACEHOLDER_SPAN = 80  # Wörter, nach denen ein offener Platzhalter als beendet
 
 
 class BridgeError(Exception):
-    pass
+    code = None  # HTTP-Status, falls Documenso bzw. Paperless geantwortet hat
 
 
 class Unreachable(BridgeError):
@@ -168,8 +176,10 @@ def request(method, url, headers, data=None, timeout=60, raw=False):
             body = r.read()
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode(errors="replace")
-        error = Unreachable if e.code in (502, 503, 504) else BridgeError
-        raise error(f"{method} {urllib.parse.urlsplit(url).path}: HTTP {e.code} {detail}") from e
+        error = (Unreachable if e.code in (502, 503, 504) else BridgeError)(
+            f"{method} {urllib.parse.urlsplit(url).path}: HTTP {e.code} {detail}")
+        error.code = e.code
+        raise error from e
     except (urllib.error.URLError, OSError) as e:
         raise Unreachable(f"{method} {urllib.parse.urlsplit(url).path}: {e}") from e
     if raw:
@@ -189,32 +199,115 @@ def multipart(fields, files):
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
+def team_token(base, team_id):
+    """API-Token eines weiteren Teams, abgeleitet vom Token aus bridge.json.
+
+    Muss gleich rechnen wie lib/documenso_setup.mjs (teamToken), das in
+    Documenso nur den SHA-512 davon ablegt (Token sind dort eindeutig)."""
+    return "api_" + hmac.new(base.encode(), f"havora-sign-team:{team_id}".encode(), hashlib.sha256).hexdigest()
+
+
 class Documenso:
+    # Vorgang gehört nicht zum Team des Tokens bzw. Token (noch) unbekannt:
+    # nächstes Team versuchen
+    OTHER_TEAM = (400, 401, 403, 404)
+
     def __init__(self, conf):
         self.url = conf["documenso_url"].rstrip("/") + "/api/v2"
-        self.headers = {"Authorization": conf["documenso_token"]}
+        self.token = conf["documenso_token"]
+        self.teams_file = conf.get("teams_file")
+        self.team_of, self.item_team = {}, {}
 
-    def get(self, path, raw=False, **query):
+    def teams(self):
+        """[(team, token)]: Haupt-Team (None, Token aus bridge.json) zuerst, dann die
+        weiteren Teams aus bridge-teams.json (bin/setup)."""
+        out, self.main_id = [(None, self.token)], None
+        try:
+            with open(self.teams_file, encoding="utf-8") as f:
+                listed = json.load(f)
+        except (TypeError, FileNotFoundError):
+            listed = []
+        except (OSError, ValueError) as e:
+            log(f"WARNUNG Teamliste {self.teams_file} nicht lesbar, nur Haupt-Team: {e}")
+            listed = []
+        for t in listed:
+            if not isinstance(t, dict) or not isinstance(t.get("id"), int):
+                continue
+            if t.get("main"):
+                self.main_id = t["id"]
+            else:
+                out.append((t["id"], team_token(self.token, t["id"])))
+        return out
+
+    def _team_key(self, env, asked):
+        """Team des Vorgangs laut Documenso als Schlüssel von teams(). Das Token
+        eines Teams sieht auch Vorgänge, die sein Nutzer in einem anderen Team
+        angelegt hat (Eigentümer); PDF und Prüfprotokoll gibt es aber nur mit
+        dem Token des Teams, zu dem der Vorgang gehört."""
+        real = env.get("teamId")
+        if real is not None and real == self.main_id:
+            return None
+        keys = [t for t, _ in self.teams()]
+        return real if real in keys else asked
+
+    def get(self, path, raw=False, team=None, **query):
+        token = dict(self.teams()).get(team, self.token) if team is not None else self.token
         q = ("?" + urllib.parse.urlencode(query)) if query else ""
-        return request("GET", self.url + path + q, self.headers, raw=raw, timeout=120)
+        return request("GET", self.url + path + q, {"Authorization": token}, raw=raw, timeout=120)
 
     def envelope(self, envelope_id):
-        return self.get(f"/envelope/{urllib.parse.quote(envelope_id)}")
+        known = self.team_of.get(envelope_id, False)
+        order = [t for t, _ in self.teams()]
+        if known is not False and known in order:
+            order.remove(known)
+            order.insert(0, known)
+        last = None
+        for team in order:
+            try:
+                env = self.get(f"/envelope/{urllib.parse.quote(envelope_id)}", team=team)
+            except BridgeError as e:
+                if isinstance(e, Unreachable) or e.code not in self.OTHER_TEAM:
+                    raise
+                last = e
+                continue
+            team = self._team_key(env, team)
+            self.team_of[envelope_id] = team
+            for item in env.get("envelopeItems") or []:
+                self.item_team[str(item.get("id"))] = team
+            return env
+        raise last or BridgeError(f"Vorgang {envelope_id} in keinem Team gefunden")
 
     def item_pdf(self, item_id, version):
-        return self.get(f"/envelope/item/{urllib.parse.quote(str(item_id))}/download", raw=True, version=version)
+        return self.get(f"/envelope/item/{urllib.parse.quote(str(item_id))}/download", raw=True,
+                        team=self.item_team.get(str(item_id)), version=version)
 
     def audit_pdf(self, envelope_id):
-        return self.get(f"/envelope/{urllib.parse.quote(envelope_id)}/audit-log/download", raw=True)
+        return self.get(f"/envelope/{urllib.parse.quote(envelope_id)}/audit-log/download", raw=True,
+                        team=self.team_of.get(envelope_id))
 
     def find(self, status, max_pages=20):
-        out = []
-        for page in range(1, max_pages + 1):
-            data = self.get("/envelope", type="DOCUMENT", status=status, page=page, perPage=50)
-            items = data.get("data") or []
-            out.extend(items)
-            if page >= (data.get("totalPages") or 1) or not items:
-                break
+        """Vorgänge mit diesem Status aus allen Teams. Fehler eines weiteren Teams
+        (z. B. Token in der Oberfläche gelöscht) bremsen die anderen nicht: Sie
+        stehen in self.failed, nicht erreichbar bricht ab."""
+        out, seen, self.failed = [], set(), []
+        for team, _ in self.teams():
+            try:
+                for page in range(1, max_pages + 1):
+                    data = self.get("/envelope", team=team, type="DOCUMENT", status=status, page=page,
+                                    perPage=50)
+                    items = data.get("data") or []
+                    for env in items:
+                        # Derselbe Vorgang kann über mehrere Tokens sichtbar sein (Eigentümer)
+                        if env.get("id") and env["id"] not in seen:
+                            seen.add(env["id"])
+                            self.team_of[env["id"]] = self._team_key(env, team)
+                            out.append(env)
+                    if page >= (data.get("totalPages") or 1) or not items:
+                        break
+            except BridgeError as e:
+                if team is None or isinstance(e, Unreachable):
+                    raise
+                self.failed.append(f"Team {team}: {e}")
         return out
 
 
@@ -634,7 +727,12 @@ class Bridge:
                     stuck.append(env.get("id"))
         self.queue.set_meta("reconcile", {"time": now.isoformat(timespec="seconds"), "enqueued": found,
                                           "stuck": stuck})
-        log(f"Abgleich: {found} nachgezogen, {len(stuck)} hängen beim Versiegeln")
+        failed = list(getattr(self.doc, "failed", []) or [])
+        log(f"Abgleich: {found} nachgezogen, {len(stuck)} hängen beim Versiegeln"
+            + (f", {len(failed)} Team(s) nicht lesbar" if failed else ""))
+        if failed:
+            # Übrige Teams sind abgeglichen; die Unit zeigt den Fehler trotzdem an
+            raise BridgeError("; ".join(failed)[:500])
         return found, stuck
 
 

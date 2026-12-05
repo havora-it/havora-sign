@@ -6,15 +6,19 @@ Braucht node (Debian-Paket nodejs); die CI installiert es, lokal ohne node
 übersprungen.
 """
 import copy
+import hashlib
 import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "module/lib"))
+import sign_bridge  # noqa: E402
 SCRIPT = ROOT / "module/lib/documenso_setup.mjs"
 FAKE = ROOT / "tests/documenso_fake"
 
@@ -65,7 +69,7 @@ def seed():
 SPEC = {"service_email": "havora-sign@muster.de", "organisation_name": "Muster GmbH", "team_name": "Verträge",
         "team_url": "havora-vertraege", "org_url": "havora",
         "admins": ["anna@muster.de", "max@muster.de", "neu@muster.de"],
-        "api_token_hash": "ab" * 64, "webhook_url": "http://169.254.1.3:8237/hook/documenso",
+        "api_token": "api_basis", "webhook_url": "http://169.254.1.3:8237/hook/documenso",
         "webhook_secret": "w", "timezone": "Europe/Berlin", "hide_footer": False, "company_details": "Muster GmbH"}
 
 
@@ -138,3 +142,74 @@ def test_ad_unreadable_keeps_roles(tmp_path):
     assert internal_role(db, "anna") == ["MEMBER"] and internal_role(db, "max") == ["MANAGER"]
     assert internal_role(db, "neu") == ["MEMBER"]
     assert result["org_admins_set"] == result["org_admins_removed"] == result["admins_set"] == []
+
+
+def sha512(text):
+    return hashlib.sha512(text.encode()).hexdigest()
+
+
+HOOK = "http://169.254.1.3:8237/hook/documenso"
+
+
+def seed_teams():
+    """Weitere Teams: Team beta der gemeinsamen Organisation (mit eigenem Webhook des Nutzers),
+    persönliches Team von anna, persönliche Organisationen interner und gesperrter Konten."""
+    db = seed()
+    db["user"] += [user("del", "deleted-account@sign.muster.de"), user("sa", "serviceaccount@sign.muster.de"),
+                   dict(user("weg", "weg@muster.de"), disabled=True)]
+    db["organisation"] += [{"id": f"org_{u}", "url": f"org_{u}", "name": "Personal Organisation",
+                            "type": "PERSONAL", "ownerUserId": u} for u in ("anna", "del", "sa", "weg")]
+    db["organisation"][0]["type"] = "ORGANISATION"
+    db["team"] += [{"id": "team2", "url": "beta", "name": "Beta", "organisationId": "org1"},
+                   {"id": "team_anna", "url": "personal_anna", "name": "Personal Team", "organisationId": "org_anna"},
+                   {"id": "team_del", "url": "del", "name": "Personal Team", "organisationId": "org_del"},
+                   {"id": "team_sa", "url": "sa", "name": "Personal Team", "organisationId": "org_sa"},
+                   {"id": "team_weg", "url": "weg", "name": "Personal Team", "organisationId": "org_weg"}]
+    db["webhook"] = [{"id": "eigen", "webhookUrl": "https://www.muster.de/api/beta/webhook",
+                      "eventTriggers": ["DOCUMENT_COMPLETED"], "secret": "s", "enabled": True,
+                      "userId": "anna", "teamId": "team2"}]
+    db["apiToken"] = [{"id": "fremd", "name": "DOCUMENSO_TOKEN", "token": "cd" * 64, "teamId": "team2",
+                       "userId": "anna"}]
+    return db
+
+
+def test_bridge_token_and_webhook_in_every_team(tmp_path):
+    before = seed_teams()
+    result, db = run(tmp_path, copy.deepcopy(before))
+    # Haupt-Team zuerst, dann alle Teams der Organisationen aktiver Nutzer; interne und gesperrte nicht
+    assert [(t["id"], t["main"], t["personal"]) for t in result["teams"]] == \
+        [("team1", True, False), ("team2", False, False), ("team_anna", False, True)]
+    tokens = {t["teamId"]: t for t in db["apiToken"] if t["name"] == "havora-sign-bridge"}
+    assert set(tokens) == {"team1", "team2", "team_anna"}
+    # Haupt-Team: Token aus bridge.json, weitere: abgeleitet wie in der Brücke (team_token)
+    assert tokens["team1"]["token"] == sha512("api_basis")
+    assert tokens["team2"]["token"] == sha512(sign_bridge.team_token("api_basis", "team2"))
+    assert tokens["team_anna"]["token"] == sha512(sign_bridge.team_token("api_basis", "team_anna"))
+    assert len({t["token"] for t in tokens.values()}) == 3
+    # Token und Webhook gehören dem Inhaber der Organisation (Mitglied jedes Teams)
+    assert tokens["team2"]["userId"] == "olaf" and tokens["team_anna"]["userId"] == "anna"
+    hooks = {h["teamId"]: h for h in db["webhook"] if h["webhookUrl"] == HOOK}
+    assert set(hooks) == {"team1", "team2", "team_anna"}
+    assert all(h["secret"] == "w" and h["enabled"] and "DOCUMENT_COMPLETED" in h["eventTriggers"]
+               for h in hooks.values())
+    # Eigener Webhook und eigenes Token des Nutzers bleiben
+    assert before["webhook"][0] in db["webhook"] and before["apiToken"][0] in db["apiToken"]
+    assert "api_token:beta" in result["changed"] and "webhook:personal_anna" in result["changed"]
+    # Idempotent
+    again, db2 = run(tmp_path, db)
+    assert again["changed"] == [] and db2 == db
+
+
+def test_new_team_and_changed_token(tmp_path):
+    _, db = run(tmp_path, seed_teams())
+    # Neues Team in der Oberfläche, Webhook der Brücke abgeschaltet, Token neu (Secret gedreht)
+    db["team"].append({"id": "team3", "url": "einkauf", "name": "Einkauf", "organisationId": "org1"})
+    next(h for h in db["webhook"] if h["teamId"] == "team2" and h["webhookUrl"] == HOOK)["enabled"] = False
+    result, db = run(tmp_path, db, dict(SPEC, api_token="api_neu"))
+    assert "team3" in [t["id"] for t in result["teams"]]
+    tokens = {t["teamId"]: t["token"] for t in db["apiToken"] if t["name"] == "havora-sign-bridge"}
+    assert tokens["team1"] == sha512("api_neu")
+    assert tokens["team3"] == sha512(sign_bridge.team_token("api_neu", "team3"))
+    assert tokens["team2"] == sha512(sign_bridge.team_token("api_neu", "team2"))
+    assert all(h["enabled"] for h in db["webhook"] if h["webhookUrl"] == HOOK)
+    assert "webhook:beta" in result["changed"] and "webhook:einkauf" in result["changed"]

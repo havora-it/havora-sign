@@ -651,6 +651,119 @@ def test_reconcile_enqueues_missing(tmp_path):
     assert pl.stripped[-1] == 7
 
 
+
+# --- Mehrere Teams (Token je Team, Teamliste aus bin/setup) ------------------------
+class TeamApi:
+    """Ersatz für request(): Documenso mit Vorgängen in mehreren Teams, Token je Team."""
+
+    def __init__(self, base):
+        self.tokens = {base: "haupt", sign_bridge.team_token(base, 5): 5, sign_bridge.team_token(base, 4): 4}
+        self.envs = {"haupt": [], 5: [{"id": "env_beta", "status": "COMPLETED", "teamId": 5,
+                                       "envelopeItems": [{"id": 51}]}],
+                     4: [{"id": "env_pers", "status": "COMPLETED", "teamId": 4, "envelopeItems": [{"id": 41}]}]}
+        # Wie Documenso: Das Dienstkonto (Haupt-Token) hat env_beta angelegt und sieht es als Eigentümer
+        # auch über das Haupt-Token, PDF und Prüfprotokoll gibt es aber nur mit dem Token von Team 5
+        self.owned = {"haupt": ["env_beta"]}
+        self.calls, self.broken = [], set()
+
+    def __call__(self, method, url, headers, data=None, timeout=60, raw=False):
+        team = self.tokens.get(headers["Authorization"])
+        path = urllib.parse.urlsplit(url).path.removeprefix("/api/v2")
+        self.calls.append((team, path))
+
+        def fail(code):
+            e = sign_bridge.BridgeError(f"GET {path}: HTTP {code}")
+            e.code = code
+            raise e
+        if team is None or team in self.broken:
+            fail(401)
+        own = {e["id"]: e for e in self.envs[team]}
+        items = {str(i["id"]): e for e in self.envs[team] for i in e["envelopeItems"]}
+        visible = dict(own, **{e["id"]: e for t in self.envs.values() for e in t
+                               if e["id"] in self.owned.get(team, [])})
+        if path == "/envelope":
+            status = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["status"][0]
+            data = [e for e in visible.values() if e["status"] == status]
+            return {"data": data, "totalPages": 1}
+        if path.endswith("/audit-log/download"):
+            return b"audit" if path.split("/")[2] in own else fail(404)
+        if path.startswith("/envelope/item/"):
+            return b"pdf" if path.split("/")[3] in items else fail(404)
+        eid = path.split("/")[2]
+        return visible[eid] if eid in visible else fail(404)
+
+
+def team_documenso(tmp_path, monkeypatch, teams):
+    api = TeamApi("api_basis")
+    monkeypatch.setattr(sign_bridge, "request", api)
+    (tmp_path / "teams.json").write_text(json.dumps(teams))
+    doc = sign_bridge.Documenso({"documenso_url": "http://x", "documenso_token": "api_basis",
+                                 "teams_file": str(tmp_path / "teams.json")})
+    return api, doc
+
+
+TEAMS = [{"id": 3, "url": "havora-vertraege", "main": True}, {"id": 5, "url": "beta", "main": False},
+         {"id": 4, "url": "personal_x", "personal": True, "main": False}]
+
+
+def test_team_token_fixed():
+    """Ableitung wie lib/documenso_setup.mjs (teamToken); geprüft auch in tests/test_documenso_setup.py."""
+    import hmac as _hmac
+    want = "api_" + _hmac.new(b"api_basis", b"havora-sign-team:5", hashlib.sha256).hexdigest()
+    assert sign_bridge.team_token("api_basis", 5) == want != sign_bridge.team_token("api_basis", 4)
+
+
+def test_find_and_fetch_across_teams(tmp_path, monkeypatch):
+    api, doc = team_documenso(tmp_path, monkeypatch, TEAMS)
+    assert sorted(e["id"] for e in doc.find("COMPLETED")) == ["env_beta", "env_pers"]
+    # Vorgang aus dem Webhook (Team unbekannt): Haupt-Team zuerst, dann die weiteren
+    fresh = sign_bridge.Documenso({"documenso_url": "http://x", "documenso_token": "api_basis",
+                                   "teams_file": str(tmp_path / "teams.json")})
+    api.calls.clear()
+    assert fresh.envelope("env_pers")["id"] == "env_pers"
+    assert [t for t, _ in api.calls] == ["haupt", 5, 4]
+    # PDF und Prüfprotokoll mit dem Token des Teams
+    api.calls.clear()
+    assert fresh.item_pdf(41, "signed") == b"pdf" and fresh.audit_pdf("env_pers") == b"audit"
+    assert [t for t, _ in api.calls] == [4, 4]
+    # Nach find kennt der Client das Team (laut teamId, nicht das Token, über das er ihn sah): direkt dorthin
+    api.calls.clear()
+    doc.envelope("env_beta")
+    assert [t for t, _ in api.calls] == [5]
+    # Webhook-Vorgang, über das Haupt-Token als Eigentümer sichtbar: Downloads mit dem Token von Team 5
+    api.calls.clear()
+    assert fresh.envelope("env_beta")["id"] == "env_beta" and fresh.item_pdf(51, "signed") == b"pdf"
+    assert fresh.audit_pdf("env_beta") == b"audit"
+    assert [t for t, _ in api.calls] == ["haupt", 5, 5]
+
+
+def test_without_team_list_only_main_team(tmp_path, monkeypatch):
+    api, doc = team_documenso(tmp_path, monkeypatch, TEAMS)
+    doc.teams_file = str(tmp_path / "fehlt.json")
+    api.owned = {}
+    assert doc.find("COMPLETED") == [] and {t for t, _ in api.calls} == {"haupt"}
+    with pytest.raises(sign_bridge.BridgeError):
+        doc.envelope("env_beta")
+
+
+def test_reconcile_all_teams_and_broken_team(tmp_path, monkeypatch):
+    api, doc = team_documenso(tmp_path, monkeypatch, TEAMS)
+    for e in api.envs[5] + api.envs[4]:
+        e.update({"title": "Beta-Vereinbarung", "recipients": [], "completedAt": "2026-12-05T10:21:49Z"})
+    q = sign_bridge.Queue(str(tmp_path / "s"))
+    pl = FakePaperless()
+    b = sign_bridge.Bridge(bridge_conf(tmp_path), q, doc, pl)
+    # Ein Team nicht lesbar (Token in der Oberfläche gelöscht): die anderen werden trotzdem abgelegt,
+    # der Lauf meldet den Fehler
+    api.broken.add(5)
+    with redirect_stdout(io.StringIO()), pytest.raises(sign_bridge.BridgeError, match="Team 5"):
+        b.reconcile()
+    assert q.archived("env_pers") and not q.archived("env_beta")
+    api.broken.clear()
+    with redirect_stdout(io.StringIO()):
+        found, _ = b.reconcile()
+    assert found == 1 and q.archived("env_beta") and len(pl.uploads) == 4
+
 # --- Einrichtung (Siegel, Aufrufe) und Status --------------------------------------
 @pytest.mark.skipif(not shutil.which("openssl"), reason="openssl fehlt")
 def test_setup_seal_and_steps(tmp_path):
@@ -663,7 +776,8 @@ def test_setup_seal_and_steps(tmp_path):
     (tmp_path / "setup.json").write_text(json.dumps(conf))
     fake = tmp_path / "fake-exec"
     log = tmp_path / "calls"
-    fake.write_text(f"#!/bin/sh\necho \"$1\" >> {log}\ncat > /dev/null\necho '{{\"changed\": []}}'\n")
+    out = json.dumps({"changed": [], "teams": [{"id": 3, "url": "havora-vertraege", "main": True, "x": 1}]})
+    fake.write_text(f"#!/bin/sh\necho \"$1\" >> {log}\ncat > /dev/null\necho '{out}'\n")
     fake.chmod(0o755)
     # Eigene Siegel-CA aus 0.1.x: wird nach dem Siegel aus havora-pki entfernt
     (home / "seal-ca").mkdir()
@@ -684,6 +798,9 @@ def test_setup_seal_and_steps(tmp_path):
     assert log.read_text().split() == ["havora-sign-documenso", "havora-dms-paperless"]
     # Einrichtung vollständig: Marke für havora-sign-reconcile
     assert (home / "setup.done").exists()
+    # Teamliste für die Brücke (nur die bekannten Schlüssel)
+    assert json.loads((home / "bridge-teams.json").read_text()) == [
+        {"id": 3, "url": "havora-vertraege", "name": None, "organisation": None, "personal": None, "main": True}]
     # Zertifikat: Document Signing, kein CA
     cert = subprocess.run(["openssl", "pkcs12", "-in", str(home / "seal/cert.p12"), "-nokeys", "-clcerts",
                            "-passin", "pass:" + (home / "seal/seal.env").read_text().split("=", 1)[1].strip()],

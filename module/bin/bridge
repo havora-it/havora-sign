@@ -2,7 +2,8 @@
 """Brücke Documenso → Paperless (havora-sign), siehe lib/sign_bridge.py.
 
 Aufruf: bridge serve | reconcile | check <vorgang>
-Einstellungen: HAVORA_SIGN_BRIDGE (Standard /srv/hv/sign/bridge.json).
+Einstellungen: HAVORA_SIGN_BRIDGE (Standard /srv/hv/sign/bridge.json),
+Teams daneben in bridge-teams.json (schreibt bin/setup).
 reconcile erst nach der ersten vollständigen Einrichtung (setup.done neben
 bridge.json, schreibt bin/setup), vorher Exit 0 mit Warnung.
 check: nur die Sichtprüfung eines Vorgangs bzw. einer Vorlage (ID aus
@@ -22,6 +23,8 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     conf = sign_bridge.load_config(CONF)
+    # Teams mit Token und Webhook der Brücke (schreibt bin/setup)
+    conf.setdefault("teams_file", os.path.join(os.path.dirname(os.path.abspath(CONF)), "bridge-teams.json"))
     if argv[1] == "serve":
         sign_bridge.serve(conf)
         return 0
