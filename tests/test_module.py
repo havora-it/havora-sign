@@ -204,6 +204,13 @@ def test_quadlet_rules():
     assert s["Restart"] == "on-failure" and s["RestartSec"] == "10s"
     assert s["MemoryHigh"] and s["MemoryMax"]
     assert "AddHost=mail.muster.de:169.254.1.3" in text
+    # nodemailer löst per DNS auf (resolve4): Container-DNS von havora-core
+    # >= 0.174.0 beantwortet mail.<domain> nur, wenn pasta den Host unter
+    # 169.254.1.3 einblendet und kein eigenes DNS= gesetzt ist
+    assert c["Network"].startswith("pasta:") and "--map-host-loopback,169.254.1.3" in c["Network"]
+    assert "DNS" not in c
+    control = (MODULE.parent / "debian/control").read_text()
+    assert "havora-core (>= 0.174.0)" in control and "havora-host (>= 0.174.0)" in control
 
 
 def test_bridge_and_setup_json():

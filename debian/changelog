@@ -1,3 +1,16 @@
+havora-sign (0.3.2) unstable; urgency=medium
+
+  * Fehler: Documenso verschickte keine Mails, wenn der Server seine
+    öffentliche Adresse nicht selbst erreicht (kein Hairpin-NAT, havora-ws
+    2026-12-05: alle Jobs send.signing.requested.email mit „Connection
+    timeout“). nodemailer (Documenso 2.21.1, nodemailer 9.1.1) löst
+    mail.<domain> per dns.resolve4/resolve6 auf und nutzt AddHost= nur als
+    Rückfall. Abhilfe in havora-core 0.174.0: Container-DNS beantwortet die
+    Namen des Servers mit 169.254.1.3, STARTTLS bleibt bei mail.<domain>.
+    Abhängigkeit auf havora-core und havora-host >= 0.174.0.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Sat, 05 Dec 2026 01:55:34 +0100
+
 havora-sign (0.3.1) unstable; urgency=medium
 
   * Einrichtung: Fehlt der Dienstnutzer hv-dms (dms abgeschaltet bzw. nie
