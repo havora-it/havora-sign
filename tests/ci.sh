@@ -19,14 +19,14 @@ test "$(dpkg-deb -f ../havora-sign_*.deb Havora-Channel)" = testing
 # Platzhalter für die Havora-Pakete (eigene Repos) und podman (der
 # Installationstest startet keinen Container). Version ist die
 # Mindestversion aus debian/control
-for p in havora-core havora-identity havora-host havora-postgres havora-dms havora-pki podman; do
+for p in havora-core havora-identity havora-host havora-proxy havora-postgres havora-dms havora-pki podman; do
 	v=$(sed -n "s/.*$p (>= \([^)]*\)).*/\1/p" debian/control | head -n1)
 	mkdir -p /tmp/$p/DEBIAN
 	printf "Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: Test <test@example.org>\nDescription: Platzhalter\n" $p "${v:-0.0.0}" > /tmp/$p/DEBIAN/control
 	dpkg-deb -b /tmp/$p /tmp/$p.deb >/dev/null
 done
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y /tmp/havora-core.deb /tmp/havora-identity.deb \
-	/tmp/havora-host.deb /tmp/havora-postgres.deb /tmp/havora-dms.deb /tmp/havora-pki.deb /tmp/podman.deb >/dev/null
+	/tmp/havora-host.deb /tmp/havora-proxy.deb /tmp/havora-postgres.deb /tmp/havora-dms.deb /tmp/havora-pki.deb /tmp/podman.deb >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y ../havora-sign_*.deb >/dev/null
 for f in module.yaml schema.json quadlet/havora-sign-documenso.container templates/documenso.env.j2 \
 	templates/bridge.json.j2 templates/setup.json.j2 templates/proxy.caddy.j2 lib/sign_bridge.py \

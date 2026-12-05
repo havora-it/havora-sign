@@ -3,10 +3,15 @@
 # Entscheidung E2): Die Signierseiten sind öffentlich (Unterzeichner kommen
 # über den Link aus der Mail), alles andere nur intern
 # (havora-only-internal, havora-proxy >= 0.24.0): Verwaltung, Anmeldung,
-# API v2, Admin. Documenso lauscht nur auf 127.0.0.1:8236 (kann keinen
+# Admin. Documenso lauscht nur auf 127.0.0.1:8236 (kann keinen
 # Unix-Socket, Ausnahme nach ADR 0037).
 # Die Liste öffentlicher Pfade gilt für Documenso 2.21 (Router und
 # Remix-Routen); bei jeder neuen Linie im E2E von außen prüfen.
+# API v2 (ab 0.4.0): exposure sign.api, Standard intern; öffentlich bzw. mit
+# Absender-Allowlist (access.exposure."sign.api".allow, havora-core >=
+# 0.176.0, havora-proxy >= 0.35.0) zusätzlich für genau diese Absender.
+{%- set api = exposure('sign.api') %}
+{%- set api_allow = exposure_allow('sign.api') %}
 {{ hostname('sign') }} {
 	import havora-{{ visibility('sign') }}
 	# Nie erreichbar: alte API, interne Jobs, Weiterleitung zu PostHog,
@@ -16,6 +21,26 @@
 	@sign_off path /api/v1 /api/v1/* /api/jobs /api/jobs/* /ingest /ingest/* /api/csc /api/csc/* /api/ai /api/ai/*
 	handle @sign_off {
 		respond 404
+	}
+	# API v2 mit Token: Pfad bereinigt verglichen (path_regexp) und
+	# bereinigt weitergegeben (rewrite), damit /x/../api/v2/… nicht als
+	# anderer Pfad bei Documenso ankommt; /api/v2-beta gehört nicht dazu.
+	# CrowdSec (Site) und Rate-Limit gelten auch hier
+	@sign_api path_regexp sign_api ^/api/v2(/.*)?$
+	handle @sign_api {
+{%- if api != "public" %}
+{%- if api_allow %}
+		import havora-only-internal-allow {{ api_allow | join(" ") }}
+{%- else %}
+		import havora-only-internal
+{%- endif %}
+{%- endif %}
+		import havora-ratelimit sign_api 300 1m
+		rewrite * /api/v2{re.sign_api.1}?{query}
+		reverse_proxy 127.0.0.1:8236 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+		}
 	}
 	# Öffentlich: Signierseite und was sie lädt (tRPC und Dateien mit dem
 	# Token des Unterzeichners, statische Dateien, Branding, Sprache)

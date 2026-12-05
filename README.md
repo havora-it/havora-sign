@@ -20,8 +20,10 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
   in `module.yaml` (havora-core ≥ 0.136.0) lässt `havora module enable sign`,
   `validate` und `apply` ohne diese CPU mit einem FEHLER abbrechen; in einer VM
   nennt die Meldung den CPU-Typ der VM. arm64 (aarch64) ist nicht betroffen.
-- Signierseiten öffentlich, Verwaltung, Anmeldung (nur SSO) und API nur intern
-  (exposure `sign.signing`).
+- Signierseiten öffentlich, Verwaltung und Anmeldung (nur SSO) nur intern
+  (exposure `sign.signing`). Die API v2 (`/api/v2/*`, API-Token) ist ein
+  eigener Dienst `sign.api` (ab 0.4.0), siehe „API für andere Programme“;
+  `/api/v1` bleibt aus (404).
 - Die Brücke legt jeden fertigen Vertrag in Paperless ab: Korrespondent aus der
   `externalId` (`havora:kunde=<Kunde>:vertrag=<Nummer>`), Felder Signaturstatus,
   Unterzeichnet am, Unterzeichner, Signatur-Vorgang, Vertragsnummer; das
@@ -77,6 +79,45 @@ Gruppenlisten.
   Zustand (`/var/lib/havora-sign/setup.json`, `havora status`).
 - Die Rolle in der Oberfläche von Documenso zu ändern hält nicht: Der nächste
   Lauf stellt den Stand aus dem AD wieder her.
+
+## API für andere Programme (`sign.api`, ab 0.4.0)
+
+Die API v2 von Documenso (`https://sign.<domain>/api/v2/…`, Anmeldung mit
+API-Token im Kopf `Authorization`) ist der Exposure-Dienst `sign.api`: Klasse
+`optional`, Standard **intern** (WireGuard, interne Netze). Weboberfläche,
+`/signin`, `/admin` und tRPC bleiben nach `sign.signing` intern, auch wenn die
+API offen ist.
+
+Soll ein fremdes Programm von außen Dokumente anlegen (z. B. ein
+Antragsformular über `/api/v2/template/use`), ohne dass seine Adresse als
+intern gilt, bekommt der Dienst eine **Absender-Allowlist** (havora-core ≥
+0.176.0, havora-proxy ≥ 0.35.0):
+
+```sh
+havora exposure set sign.api internal --allow 203.0.113.7/32
+```
+
+bzw. in der Antwortdatei:
+
+```yaml
+access:
+  exposure:
+    sign.api:
+      allow: [203.0.113.7/32]
+```
+
+- Nur diese Absender kommen zusätzlich zu den internen Netzen an `/api/v2/*`;
+  sie gelten für keinen anderen Dienst als intern, die Firewall ändert sich
+  nicht.
+- Geprüft wird die Adresse, die Caddy sieht. Hinter einem vorgeschalteten
+  Proxy mit PROXY-Protokoll (`proxy.proxy_protocol.trusted`) ist das die
+  Adresse aus dem Header; der Proxy selbst (Verbindung ohne Header) ist nie
+  erlaubt.
+- CrowdSec und ein Rate-Limit (300 Anfragen je Minute und Absender) bleiben
+  auf dem Pfad. Den Pfad vergleicht Caddy bereinigt und gibt ihn bereinigt
+  weiter (`/x/../api/v2/…` landet als `/api/v2/…` bei Documenso).
+- `havora exposure set sign.api public` öffnet die API für alle (Token bleibt
+  Pflicht); `default` bzw. `internal` ohne `--allow` nimmt die Liste weg.
 
 ## Aufbau
 

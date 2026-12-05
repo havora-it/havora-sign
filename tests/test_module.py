@@ -58,7 +58,7 @@ def config(sign=None, mail=True):
     return cfg
 
 
-def render(path, cfg, visibility="public", relay=RELAY):
+def render(path, cfg, visibility="public", relay=RELAY, api="internal", api_allow=()):
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
     env.globals.update(
         config=cfg,
@@ -67,6 +67,8 @@ def render(path, cfg, visibility="public", relay=RELAY):
         database=lambda: {"name": "sign", "user": "sign", "port": 5432, "password": "Pw0rd 123"},
         smtp=lambda: relay,
         visibility=lambda label: visibility,
+        exposure=lambda service: {"sign.api": api, "sign.signing": "public"}[service],
+        exposure_allow=lambda service: list(api_allow) if service == "sign.api" and api == "internal" else [],
         home="/srv/hv/sign",
     )
     return env.from_string(path.read_text()).render()
@@ -100,8 +102,12 @@ def test_module_contract():
     assert {"db", "identity", "proxy", "dms", "pki"} <= set(META["requires"])
     assert META["databases"] == ["sign"]
     assert "hostnames" not in META and "internal_hostnames" not in META
-    (signing,) = META["exposure"]
+    signing, api = META["exposure"]
     assert signing["class"] == "required" and signing["hostnames"] == ["sign"]
+    # API v2 (ab 0.4.0): schaltbar, Standard intern, Absender-Allowlist
+    assert (api["id"], api["class"], api.get("default", "internal"), api["allowlist"]) == \
+        ("api", "optional", "internal", True)
+    assert [p["path"] for p in api["paths"]] == ["/api/v2/"] and "ports" not in api
     zones = {p["path"]: p["zone"] for p in signing["paths"]}
     assert zones["/"] == "internal" and zones["/sign/"] == "public" and zones["/api/v1/"] == "off"
     (client,) = META["oidc_clients"]
@@ -183,9 +189,35 @@ def test_caddy_public_paths_and_blocked():
     # 404 als eigener handle-Block vor allen anderen (handle vor respond)
     assert text.index("handle @sign_off {") < text.index("handle @sign_public {") < text.index("handle {")
     assert "respond @sign_off" not in text
-    rest = text.split("handle {", 1)[1]
+    rest = text.split("\thandle {", 1)[1]
     assert rest.strip().startswith("import havora-only-internal")
-    assert text.count("header_up X-Forwarded-For {remote_host}") == 2
+    assert text.count("header_up X-Forwarded-For {remote_host}") == 3
+
+
+def api_block(text):
+    block = text.split("handle @sign_api {", 1)[1]
+    return block[:block.index("\n\t}\n")]
+
+
+def test_caddy_api():
+    """sign.api (ab 0.4.0): nur /api/v2 (bereinigt), Standard intern; mit Allowlist zusätzlich die
+    Absender, öffentlich ohne Sperre. Rate-Limit immer; /api/v1 bleibt 404."""
+    text = render(MODULE / "templates/proxy.caddy.j2", config())
+    assert "@sign_api path_regexp sign_api ^/api/v2(/.*)?$" in text
+    assert text.index("handle @sign_off {") < text.index("handle @sign_api {") < text.index("handle @sign_public {")
+    block = api_block(text)
+    lines = [line.strip() for line in block.splitlines() if line.strip()]
+    assert lines[:3] == ["import havora-only-internal", "import havora-ratelimit sign_api 300 1m",
+                         "rewrite * /api/v2{re.sign_api.1}?{query}"]
+    assert "reverse_proxy 127.0.0.1:8236 {" in block
+    allowed = api_block(render(MODULE / "templates/proxy.caddy.j2", config(),
+                               api_allow=["192.168.24.254/32", "2001:db8::/64"]))
+    assert "import havora-only-internal-allow 192.168.24.254/32 2001:db8::/64\n" in allowed
+    assert "import havora-only-internal\n" not in allowed
+    public = api_block(render(MODULE / "templates/proxy.caddy.j2", config(), api="public"))
+    assert "havora-only-internal" not in public and "import havora-ratelimit sign_api" in public
+    # Übrige Site unverändert intern, /api/v1 weiter aus
+    assert "/api/v1 /api/v1/*" in next(line for line in text.splitlines() if "@sign_off path" in line)
 
 
 def test_quadlet_rules():

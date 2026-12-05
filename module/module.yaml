@@ -122,7 +122,7 @@ exposure:
     paths:
       - path: /
         zone: internal
-        reason: {de: "Verwaltung, Anmeldung und API (alles außer den Signierseiten)", en: "Administration, login and API (everything except the signing pages)"}
+        reason: {de: "Verwaltung und Anmeldung (alles außer den Signierseiten; API v2 nach sign.api)", en: "Administration and login (everything except the signing pages; API v2 per sign.api)"}
       - path: /sign/
         zone: public
         reason: {de: Signierseite (Link aus der Mail), en: Signing page (link from the mail)}
@@ -135,6 +135,27 @@ exposure:
       - path: /ingest/
         zone: "off"
         reason: {de: Weiterleitung zu PostHog (Telemetrie), en: PostHog relay (telemetry)}
+  # API v2 (Token-Anmeldung) für fremde Dienste, die Dokumente anlegen
+  # (ab 0.4.0, Entscheidung 2026-12-05): Standard intern; mit
+  # access.exposure."sign.api": {allow: [Netze]} zusätzlich für genau diese
+  # Absender (Absender-Allowlist, havora-core >= 0.176.0), ohne dass sie als
+  # intern gelten. Weboberfläche, Anmeldung, Admin und tRPC bleiben nach
+  # sign.signing; /api/v1 bleibt aus.
+  - id: api
+    class: optional
+    allowlist: true
+    dns_names: [sign]
+    label: {de: "Programmierschnittstelle (API v2)", en: "Programming interface (API v2)"}
+    reason:
+      de: "Andere Programme legen mit einem API-Token Dokumente zur Unterschrift an, z. B. ein Antragsformular"
+      en: "Other programs create documents for signing with an API token, e.g. an application form"
+    if_internal:
+      de: "Die API ist nur im Büro bzw. über VPN erreichbar; einzelne Absender lassen sich freigeben (--allow)."
+      en: "The API is only reachable in the office or via VPN; individual senders can be allowed (--allow)."
+    paths:
+      - path: /api/v2/
+        zone: public
+        reason: {de: "API v2 mit Token (nur dieser Pfad)", en: "API v2 with token (this path only)"}
 notices:
   - when: "true"
     level: info
