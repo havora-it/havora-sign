@@ -77,6 +77,11 @@ holt der Abgleich erst nach, wenn das Konto wieder aktiv ist).
   `<home>/bridge-teams.json`; Abgleich und Abruf gehen über alle.
 - Ein neues Team ist nach spätestens 15 min abgedeckt; Abschlüsse aus der
   Zeit davor holt der stündliche Abgleich nach.
+- Der Abgleich sucht in der Wurzel und in allen Dokument-Ordnern jedes Teams
+  (ab 0.5.4).
+- Worker der Brücke und Abgleich legen nie gleichzeitig ab (Sperre
+  `bridge.lock`); jeder Upload ist je Vorgang und Art (Vertrag, Prüfprotokoll,
+  Anlage) im Zustand vermerkt und wird nicht wiederholt (ab 0.5.4).
 - Ist ein Team nicht lesbar (z. B. Token in der Oberfläche gelöscht), legt
   der Abgleich die übrigen trotzdem ab und endet mit Fehler; der nächste
   Lauf der Einrichtung legt das Token neu an.
