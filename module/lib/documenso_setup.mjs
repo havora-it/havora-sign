@@ -13,8 +13,8 @@
 //    "org_url", "admins": [mail] oder null (Rollen nicht anfassen),
 //    "api_token" (Token der Brücke aus bridge.json, in Documenso nur als
 //    SHA-512; weitere Teams mit abgeleitetem Token, siehe Abschnitt 6),
-//    "webhook_url", "webhook_secret", "timezone", "hide_footer",
-//    "company_details"}
+//    "webhook_url", "webhook_secret", "timezone", "branding" (Standard
+//    true), "hide_footer", "company_details", "website_url"}
 //
 // Ablauf:
 // - Dienstkonto service_email (ohne Passwort, Anmeldung per Passwort ist
@@ -28,7 +28,14 @@
 //   Liste steht, verliert beides (zurück nach MEMBER; MANAGER von Hand
 //   bleibt). Der Inhaber der Organisation bleibt immer ADMIN.
 // - Claim der Organisation: keine Grenzen für Teams und Mitglieder,
-//   Erinnerungen an; Branding-Flags nur mit hide_footer.
+//   Erinnerungen an, eigenes Branding erlaubt, hidePoweredBy nach
+//   hide_footer.
+// - Branding (branding): Firmenangaben und Website der Antwortdatei in den
+//   Einstellungen der gemeinsamen Organisation statt der Fußzeile
+//   „Documenso, Inc., San Francisco“; ihre Teams erben (ein Team mit
+//   Branding „aus“ erbt wieder). Weitere Organisationen aktiver Nutzer
+//   (persönliche) bekommen dasselbe, solange ihr Branding aus ist; Logo
+//   und Farben bleiben unangetastet.
 // - Einstellungen: Deutsch, Zeitzone, TT.MM.JJJJ, Prüfprotokoll ins PDF
 //   (Entscheidung E8) und Unterzeichnungszertifikat.
 // - API-Token der Brücke (nur der Hash, wie createApiToken) und Webhook mit
@@ -92,8 +99,10 @@ if (team.organisationId !== org.id) {
 
 // 3. Claim (Grenzen, Flags)
 const claim = await prisma.organisationClaim.findUnique({ where: { id: org.organisationClaimId } });
-const flags = { ...(claim.flags || {}), signingReminders: true,
-  allowCustomBranding: !!spec.hide_footer, hidePoweredBy: !!spec.hide_footer };
+const branding = spec.branding !== false;
+const flagsFor = current => ({ ...(current || {}),
+  ...(branding ? { allowCustomBranding: true, hidePoweredBy: !!spec.hide_footer } : {}) });
+const flags = { ...flagsFor(claim.flags), signingReminders: true };
 if (claim.teamCount !== 0 || claim.memberCount !== 0 || JSON.stringify(flags) !== JSON.stringify(claim.flags)) {
   await prisma.organisationClaim.update({ where: { id: claim.id },
     data: { teamCount: 0, memberCount: 0, flags } });
@@ -108,9 +117,10 @@ const settings = {
   includeAuditLog: true,
   includeSigningCertificate: true,
   includeSenderDetails: true,
-  brandingEnabled: !!spec.hide_footer,
-  brandingCompanyDetails: spec.hide_footer ? spec.company_details : '',
 };
+const brand = { brandingEnabled: true, brandingCompanyDetails: spec.company_details || spec.organisation_name,
+  brandingUrl: spec.website_url || '' };
+if (branding) Object.assign(settings, brand);
 const current = await prisma.organisationGlobalSettings.findUnique({ where: { id: org.organisationGlobalSettingsId } });
 if (Object.entries(settings).some(([k, v]) => current[k] !== v)) {
   await prisma.organisationGlobalSettings.update({ where: { id: current.id }, data: settings });
@@ -213,6 +223,7 @@ for (const o of await prisma.organisation.findMany({ select: { id: true, url: tr
 }
 covered.sort((a, b) => (b.main - a.main) || (a.team.id > b.team.id ? 1 : -1));
 result.teams = [];
+const done = new Set();
 for (const { team: t, org: o, ownerId, main } of covered) {
   const tag = main ? '' : `:${t.url}`;
   const hash = sha512(main ? spec.api_token : teamToken(t.id));
@@ -244,6 +255,34 @@ for (const { team: t, org: o, ownerId, main } of covered) {
   }
   result.teams.push({ id: t.id, url: t.url, name: t.name, organisation: o.url,
     personal: o.type === 'PERSONAL', main });
+}
+
+// 7. Branding der Teams und weiterer Organisationen (siehe Kopf)
+if (branding) {
+  for (const { team: t, org: o, main } of covered) {
+    if (t.teamGlobalSettingsId && t.organisationId === org.id) {
+      const ts = await prisma.teamGlobalSettings.findUnique({ where: { id: t.teamGlobalSettingsId } });
+      if (ts && ts.brandingEnabled === false) {
+        await prisma.teamGlobalSettings.update({ where: { id: ts.id }, data: { brandingEnabled: null } });
+        result.changed.push(`branding_inherit:${t.url}`);
+      }
+    }
+    if (main || o.id === org.id || done.has(o.id)) continue;
+    done.add(o.id);
+    const full = await prisma.organisation.findUnique({ where: { id: o.id } });
+    const os = full?.organisationGlobalSettingsId &&
+      await prisma.organisationGlobalSettings.findUnique({ where: { id: full.organisationGlobalSettingsId } });
+    if (os && !os.brandingEnabled) {
+      await prisma.organisationGlobalSettings.update({ where: { id: os.id }, data: brand });
+      result.changed.push(`branding:${o.url}`);
+    }
+    const oc = full?.organisationClaimId &&
+      await prisma.organisationClaim.findUnique({ where: { id: full.organisationClaimId } });
+    if (oc && JSON.stringify(flagsFor(oc.flags)) !== JSON.stringify(oc.flags)) {
+      await prisma.organisationClaim.update({ where: { id: oc.id }, data: { flags: flagsFor(oc.flags) } });
+      result.changed.push(`claim:${o.url}`);
+    }
+  }
 }
 
 result.organisation = org.id;

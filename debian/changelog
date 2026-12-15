@@ -1,3 +1,29 @@
+havora-sign (0.6.0) unstable; urgency=medium
+
+  * Branding aus der Antwortdatei (sign.branding, Standard an): Fußzeile der
+    Mails an Unterzeichner mit Firma und Anschrift aus customer.legal
+    (übersteuerbar mit sign.company_details) und Website (sign.website_url,
+    Standard aus website.*) statt „Documenso, Inc., 2261 Market Street, San
+    Francisco“. Gilt für die gemeinsame Organisation (Teams erben, Team mit
+    Branding „aus“ erbt wieder) und für weitere Organisationen ohne eigenes
+    Branding. Lizenz geprüft (AGPL-3.0 ohne Zusatzbedingungen nach § 7,
+    Branding nicht im EE-Code): sign.hide_documenso_footer jetzt Standard an.
+  * Zwei Zeitstempeldienste als Standard (DigiCert, Sectigo Europe
+    qualifiziert), sign.timestamp_authority nimmt eine Komma-Liste.
+    Documenso wählt je Versuch zufällig, das wirkt mit den Wiederholungen
+    als Rückfall (havora-ws 13./14.12.: DigiCert 33 h nicht erreichbar).
+  * Neuer Statusdienst „Unterschrift Versiegelung“: CRIT, wenn ein Umschlag
+    von allen unterschrieben, aber seit über 30 min nicht versiegelt ist
+    oder ein Job internal.seal-document in 24 h gescheitert ist und sein
+    Dokument noch offen ist; mit Anzahl, ältester Unterschrift und
+    TimestampError aus dem Log als Ursache.
+  * Hängende Versiegelungen stößt die Einrichtung (alle 15 min) erneut an,
+    über den Job-Client von Documenso wie der Knopf „Reseal“, nie per SQL;
+    Backoff 30 min bis 24 h, höchstens 12 Versuche, Protokoll im Journal
+    (sign.reseal, Standard an). Closes #23.
+
+ -- Thorsten Spille <thorsten.spille@gmail.com>  Tue, 15 Dec 2026 15:00:00 +0100
+
 havora-sign (0.5.5) unstable; urgency=medium
 
   * Erstelldatum in Paperless = Abschluss in Documenso (completedAt,

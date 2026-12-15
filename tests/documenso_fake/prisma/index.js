@@ -13,6 +13,7 @@ const match = (row, where = {}) => Object.entries(where).every(([k, v]) =>
 // Relationen wie include/select im Skript
 const relations = {
   organisation: row => ({ ...row, groups: db.organisationGroup.filter(g => g.organisationId === row.id) }),
+  envelope: row => ({ ...row, recipients: (db.recipient || []).filter(r => r.envelopeId === row.id) }),
   organisationMember: row => ({ ...row,
     organisationGroupMembers: db.organisationGroupMember.filter(gm => gm.organisationMemberId === row.id) }),
 };

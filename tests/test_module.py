@@ -7,6 +7,7 @@ lint.
 """
 import configparser
 import copy
+import datetime
 import hashlib
 import io
 import json
@@ -92,10 +93,15 @@ def test_schema_defaults_valid():
     jsonschema.validate({"sign": cfg["sign"]}, SCHEMA)
     assert cfg["sign"]["access"]["user_groups"] == ["havora-sign-users"]
     assert cfg["sign"]["seal"]["mode"] == "pki"
-    assert cfg["sign"]["timestamp_authority"] == "http://timestamp.digicert.com"
-    assert cfg["sign"]["hide_documenso_footer"] is False
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate({"sign": {"timestamp_authority": "http://a,http://b"}}, SCHEMA)
+    # Zwei Zeitstempeldienste (Rückfall), Branding und erneutes Versiegeln an
+    assert cfg["sign"]["timestamp_authority"] == "http://timestamp.digicert.com,http://timestamp.sectigo.com/qualified"
+    assert cfg["sign"]["hide_documenso_footer"] is True and cfg["sign"]["branding"] is True
+    assert cfg["sign"]["reseal"] is True
+    for ok in ("", "http://a", "http://a,https://b/x"):
+        jsonschema.validate({"sign": {"timestamp_authority": ok}}, SCHEMA)
+    for bad in ("http://a,", "http://a, http://b", "ftp://a"):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate({"sign": {"timestamp_authority": bad}}, SCHEMA)
 
 
 def test_module_contract():
@@ -150,7 +156,8 @@ def test_env_no_telemetry_sso_only():
         assert env[key] == ""
     assert not any(k.startswith(("GOOGLE_VERTEX", "NEXT_PRIVATE_GOOGLE_CLIENT", "NEXT_PRIVATE_MICROSOFT_CLIENT"))
                    for k in env)
-    assert env["NEXT_PRIVATE_SIGNING_TIMESTAMP_AUTHORITY"] == "http://timestamp.digicert.com"
+    assert env["NEXT_PRIVATE_SIGNING_TIMESTAMP_AUTHORITY"] == \
+        "http://timestamp.digicert.com,http://timestamp.sectigo.com/qualified"
     assert env["NEXT_PUBLIC_DISABLE_EMAIL_PASSWORD_SIGNIN"] == "true"
     assert env["NEXT_PUBLIC_DISABLE_EMAIL_PASSWORD_SIGNUP"] == "true"
     assert env["NEXT_PRIVATE_OIDC_WELL_KNOWN"] == "https://sso.muster.de/.well-known/openid-configuration"
@@ -338,8 +345,10 @@ def run_setup(tmp_path, access=None, samba_rc=0):
     conf["home"] = str(home)
     (tmp_path / "setup.json").write_text(json.dumps(conf))
     fake = tmp_path / "fake-exec"
-    fake.write_text(f"#!/bin/sh\n[ \"$1\" = havora-sign-documenso ] && cat > {tmp_path}/documenso-spec "
-                    f"|| cat > /dev/null\necho '{{\"changed\": []}}'\n")
+    # Zweiter Aufruf im Container (lib/documenso_seal.mjs) schreibt die Eingabe nicht
+    fake.write_text(f"#!/bin/sh\ncase \"$1 $5\" in *internal.seal-document*) cat > /dev/null ;;\n"
+                    f"havora-sign-documenso*) cat > {tmp_path}/documenso-spec ;;\n*) cat > /dev/null ;;\nesac\n"
+                    f"echo '{{\"changed\": []}}'\n")
     fake.chmod(0o755)
     env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
                HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)),
@@ -818,7 +827,8 @@ def test_setup_seal_and_steps(tmp_path):
     assert (home / "seal/seal.env").read_text().startswith("NEXT_PRIVATE_SIGNING_PASSPHRASE=")
     state = json.loads((tmp_path / "st/setup.json").read_text())
     assert "Muster GmbH Dokumentensiegel" in state["seal"]["subject"] and not state["errors"]
-    assert log.read_text().split() == ["havora-sign-documenso", "havora-dms-paperless"]
+    # Documenso (Einrichtung), Documenso (Versiegelung), Paperless
+    assert log.read_text().split() == ["havora-sign-documenso", "havora-sign-documenso", "havora-dms-paperless"]
     # Einrichtung vollständig: Marke für havora-sign-reconcile
     assert (home / "setup.done").exists()
     # Teamliste für die Brücke (nur die bekannten Schlüssel)
@@ -874,7 +884,7 @@ def test_setup_paperless_not_ready_says_why(tmp_path, dms_state, want):
     state = json.loads((tmp_path / "st/setup.json").read_text())
     assert state["errors"] == [want]
     # Documenso eingerichtet, Paperless nicht angefasst, Abgleich noch nicht freigegeben
-    assert log.read_text().split() == ["havora-sign-documenso"]
+    assert log.read_text().split() == ["havora-sign-documenso", "havora-sign-documenso"]
     assert not (home / "setup.done").exists()
 
 
@@ -947,7 +957,7 @@ def test_status_container_down(tmp_path):
     out = subprocess.run([sys.executable, str(MODULE / "bin/status")], env=env, capture_output=True,
                          text=True).stdout.splitlines()
     assert out[0].startswith('2 "Elektronische Unterschrift" - Container nicht aktiv')
-    assert out[1].startswith('2 "Unterschrift Ablage" - Brücke nicht erreichbar')
+    assert out[2].startswith('2 "Unterschrift Ablage" - Brücke nicht erreichbar')
 
 
 def test_texts_have_de_and_en():
@@ -1217,3 +1227,167 @@ def test_reconcile_fixes_created_of_own_documents_only(tmp_path):
     with redirect_stdout(io.StringIO()):
         b.reconcile()
     assert pl.patched_created == [] and q.dated("envelope_abc")
+
+
+# --- Branding, Versiegelung, erneutes Versiegeln (0.6.0) ---------------------------
+LEGAL = {"company": "Muster", "legal_form": "GmbH", "street": "Hauptstraße 1", "postal_code": "12345",
+         "city": "Musterstadt", "email": "info@muster.de"}
+
+
+@pytest.mark.parametrize("legal,website,sign,want_company,want_url", [
+    # Anschrift aus der Anbieterkennzeichnung, Rechtsform angehängt; Betreiberseite gibt es noch nicht
+    (LEGAL, None, None, "Muster GmbH\nHauptstraße 1\n12345 Musterstadt", ""),
+    # Rechtsform steht schon im Namen; Land außer DE; Website bei static
+    (dict(LEGAL, company="Muster GmbH", country="AT"), {"mode": "static"}, None,
+     "Muster GmbH\nHauptstraße 1\n12345 Musterstadt\nAT", "https://muster.de"),
+    (LEGAL, {"mode": "redirect", "redirect": {"url": "https://www.muster-gmbh.de"}}, None,
+     "Muster GmbH\nHauptstraße 1\n12345 Musterstadt", "https://www.muster-gmbh.de"),
+    # ohne customer.legal (alte Antwortdatei): wenigstens der Name, nie San Francisco
+    (None, {"mode": "external"}, None, "Muster GmbH", "https://muster.de"),
+    # übersteuert
+    (LEGAL, {"mode": "static"}, {"company_details": "Muster GmbH · Postfach 1", "website_url": ""},
+     "Muster GmbH · Postfach 1", ""),
+])
+def test_setup_json_branding(legal, website, sign, want_company, want_url):
+    cfg = config(sign)
+    if legal:
+        cfg["customer"]["legal"] = legal
+    if website:
+        cfg["website"] = website
+    jsonschema.validate({"sign": cfg["sign"]}, SCHEMA)
+    setup = json.loads(render(MODULE / "templates/setup.json.j2", cfg))
+    assert setup["company_details"] == want_company and setup["website_url"] == want_url
+    assert setup["branding"] is True and setup["hide_documenso_footer"] is True and setup["reseal"] is True
+
+
+def load_setup():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("sign_setup", str(MODULE / "bin/setup"))
+    spec = importlib.util.spec_from_loader("sign_setup", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_reseal_backoff():
+    setup = load_setup()
+    now = datetime.datetime(2026, 12, 14, 12, 0, tzinfo=datetime.timezone.utc)
+    assert [setup.reseal_delay(n).total_seconds() / 60 for n in (1, 2, 3, 6, 7, 12)] == \
+        [30, 60, 120, 960, 1440, 1440]
+    iso = lambda m: (now - datetime.timedelta(minutes=m)).isoformat()  # noqa: E731
+    memory = {"a": {"attempts": 1, "last": iso(10)},      # 30 min Abstand: noch nicht
+              "b": {"attempts": 1, "last": iso(31)},      # dran
+              "c": {"attempts": 3, "last": iso(119)},     # 2 h: noch nicht
+              "d": {"attempts": 12, "last": iso(5000)}}   # aufgegeben
+    assert setup.reseal_blocked(memory, now) == ["a", "c", "d"]
+    done = setup.reseal_update(memory, {"stuck": [{"id": "b"}, {"id": "d"}, {"id": "e"}], "triggered": ["b", "e"]},
+                               now)
+    # a und c sind fertig (nicht mehr hängend), b zählt hoch, e ist neu
+    assert done == ["a", "c"] and memory["b"]["attempts"] == 2 and memory["e"] == {"attempts": 1,
+                                                                                    "last": now.isoformat()}
+
+
+def test_setup_sealing_state_and_journal(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "bridge.json").write_text(json.dumps({"documenso_token": "api_x", "webhook_secret": "w",
+                                                  "paperless_token": "p" * 40}))
+    conf = json.loads(render(MODULE / "templates/setup.json.j2", config()))
+    conf["home"] = str(home)
+    (tmp_path / "setup.json").write_text(json.dumps(conf))
+    seal = json.dumps({"stuck": [{"id": "env_1", "document_id": 1, "title": "V", "since": "2026-12-14T09:00:00Z"}],
+                       "failed_jobs": 2, "failed_jobs_resolved": 0, "triggered": ["env_1"], "running": [],
+                       "errors": []})
+    fake = tmp_path / "fake-exec"
+    fake.write_text(f"#!/bin/sh\ncase \"$1 $5\" in *internal.seal-document*) cat > {tmp_path}/seal-spec; "
+                    f"echo '{seal}' ;;\n*) cat > /dev/null; echo '{{\"changed\": []}}' ;;\nesac\n")
+    fake.chmod(0o755)
+    journal = tmp_path / "journal"
+    journal.write_text("#!/bin/sh\necho \"$*\" > " + str(tmp_path / "journal-args") +
+                       "\nprintf 'TimestampError: TSA request failed: fetch failed\\nTimestampError: x\\n'\n")
+    journal.chmod(0o755)
+    env = dict(os.environ, HAVORA_SIGN_SETUP=str(tmp_path / "setup.json"), HAVORA_SIGN_STATE=str(tmp_path / "st"),
+               HAVORA_SIGN_EXEC=str(fake), HAVORA_SIGN_NO_CHOWN="1", HAVORA_PKI_BIN=str(fake_pki(tmp_path)),
+               HAVORA_SAMBA_EXEC=str(fake_samba(tmp_path)), HAVORA_SIGN_JOURNAL=str(journal))
+    done = subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads((tmp_path / "seal-spec").read_text()) == {"stuck_after_min": 30, "failed_hours": 24,
+                                                                "reseal": True, "blocked": []}
+    s = json.loads((tmp_path / "st/setup.json").read_text())["sealing"]
+    assert s["stuck"][0]["attempts"] == 1 and s["failed_jobs"] == 2 and s["tsa_errors"] == 2
+    assert s["triggered"] == ["env_1"] and s["gave_up"] == [] and s["reseal"] is True
+    assert "-g TimestampError" in (tmp_path / "journal-args").read_text()
+    assert "Versiegelung erneut angestoßen: env_1 (Versuch 1 von 12)" in done.stdout
+    assert "2 TimestampError im Log von Documenso" in done.stdout
+    # Zweiter Lauf direkt danach: env_1 ist im Backoff (an Documenso als blocked)
+    subprocess.run([sys.executable, str(MODULE / "bin/setup")], env=env, capture_output=True, check=True)
+    assert json.loads((tmp_path / "seal-spec").read_text())["blocked"] == ["env_1"]
+    assert json.loads((tmp_path / "st/reseal.json").read_text())["env_1"]["attempts"] == 2
+
+
+def status_with(tmp_path, sealing, extra=None):
+    (tmp_path / "setup.json").write_text(json.dumps({"errors": [], "seal": {}, "sealing": sealing, **(extra or {})}))
+    env = dict(os.environ, HAVORA_SIGN_UNIT_STATE="failed", HAVORA_SIGN_BRIDGE_URL="http://127.0.0.1:9",
+               HAVORA_SIGN_STATE=str(tmp_path))
+    out = subprocess.run([sys.executable, str(MODULE / "bin/status")], env=env, capture_output=True,
+                         text=True).stdout.splitlines()
+    return next(x for x in out if '"Unterschrift Versiegelung"' in x)
+
+
+def now_iso(minutes=0):
+    return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)).isoformat()
+
+
+def test_status_sealing_crit_with_cause(tmp_path):
+    out = status_with(tmp_path, {"time": now_iso(), "stuck": [
+        {"id": "a", "since": "2026-12-13T11:24:00+00:00", "attempts": 2}, {"id": "b", "since": None}],
+        "failed_jobs": 3, "tsa_errors": 21, "reseal": True, "gave_up": []})
+    assert out.startswith('2 "Unterschrift Versiegelung" - 2 Umschläge vollständig unterschrieben, aber seit über '
+                          '30 min nicht versiegelt (älteste Unterschrift 2026-12-13 11:24 UTC)')
+    assert "3 gescheiterte Versiegelungsjobs in 24 h" in out
+    assert "Zeitstempeldienst (TSA) nicht erreichbar (21 TimestampError im Log)" in out
+    assert "wird automatisch erneut versiegelt (bisher 2 Versuch(e))" in out
+    # Nur gescheiterte Jobs (Dokument noch offen, unter 30 min): auch CRIT
+    out = status_with(tmp_path, {"time": now_iso(), "stuck": [], "failed_jobs": 1, "reseal": False})
+    assert out.startswith('2 ') and "1 gescheiterter Versiegelungsjob in 24 h" in out
+    assert "sign.timestamp_authority" in out and "Reseal unter Admin" in out
+    out = status_with(tmp_path, {"time": now_iso(), "stuck": [{"id": "a"}], "reseal": True, "gave_up": ["a"]})
+    assert "automatisch aufgegeben bei 1: Reseal unter Admin in Documenso" in out
+
+
+def test_status_sealing_ok_warn(tmp_path):
+    out = status_with(tmp_path, {"time": now_iso(), "stuck": [], "failed_jobs": 0, "failed_jobs_resolved": 2})
+    assert out == ('0 "Unterschrift Versiegelung" - keine hängenden Versiegelungen; 2 gescheiterte Jobs in 24 h, '
+                   'inzwischen versiegelt')
+    assert status_with(tmp_path, {"time": now_iso(90), "stuck": []}).startswith(
+        '1 "Unterschrift Versiegelung" - Prüfung veraltet')
+    assert status_with(tmp_path, {"time": now_iso(), "stuck": [], "errors": ["env_1: kaputt"]}).startswith(
+        '1 "Unterschrift Versiegelung" - Versiegeln anstoßen gescheitert: env_1: kaputt')
+    (tmp_path / "setup.json").write_text(json.dumps({"errors": [], "seal": {}}))
+    env = dict(os.environ, HAVORA_SIGN_UNIT_STATE="failed", HAVORA_SIGN_BRIDGE_URL="http://127.0.0.1:9",
+               HAVORA_SIGN_STATE=str(tmp_path))
+    out = subprocess.run([sys.executable, str(MODULE / "bin/status")], env=env, capture_output=True,
+                         text=True).stdout.splitlines()
+    assert out[1] == '0 "Unterschrift Versiegelung" - noch nicht geprüft (Einrichtung havora-sign-setup läuft ' \
+                     'alle 15 min)'
+
+
+def test_setup_old_config_after_upgrade(tmp_path, monkeypatch):
+    """Paket schon neu, /etc/havora/sign-setup.json noch aus 0.5.x (apply steht aus): Branding mit Standard."""
+    real = render
+
+    def old(path, cfg, **kw):
+        out = real(path, cfg, **kw)
+        if path.name == "setup.json.j2":
+            conf = json.loads(out)
+            for key in ("branding", "website_url", "reseal"):
+                del conf[key]
+            conf.update(hide_documenso_footer=False, company_details="Muster GmbH")
+            out = json.dumps(conf)
+        return out
+    monkeypatch.setitem(globals(), "render", old)
+    done, spec, state = run_setup(tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert spec["branding"] is True and spec["hide_footer"] is False and spec["website_url"] == ""
+    assert spec["company_details"] == "Muster GmbH" and "sealing" in state

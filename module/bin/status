@@ -7,8 +7,14 @@ Zeilen im Format des Checkmk-Local-Checks ohne Präfix:
 1. Elektronische Unterschrift: Container aktiv, /api/health über
    127.0.0.1:8236 (Datenbank, Zertifikat), Siegel gültig und nicht kurz vor
    Ablauf, Einrichtung ohne Fehler.
-2. Unterschrift Ablage: Brücke aktiv (/healthz), Warteschlange,
-   gescheiterte Ablagen, hängendes Versiegeln, Warnungen der Sichtprüfung.
+2. Unterschrift Versiegelung (aus dem Zustand von bin/setup, alle 15 min):
+   CRIT, wenn Umschläge alle Unterschriften haben, aber seit über 30 min
+   nicht versiegelt sind, oder Jobs internal.seal-document in den letzten
+   24 h gescheitert sind und ihr Dokument noch offen ist; Hinweis auf den
+   Zeitstempeldienst (TSA) und das automatische Wiederholen.
+3. Unterschrift Ablage: Brücke aktiv (/healthz), Warteschlange,
+   gescheiterte Ablagen, hängendes Versiegeln (nur ohne Zustand aus 2),
+   Warnungen der Sichtprüfung.
 
 Umgebung für Tests: HAVORA_SIGN_URL, HAVORA_SIGN_BRIDGE_URL,
 HAVORA_SIGN_STATE (Zustand von bin/setup), HAVORA_SIGN_UNIT_STATE.
@@ -90,6 +96,50 @@ def documenso():
          f"{TEST} (nur havora-testing)")
 
 
+def plural(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def sealing():
+    name = "Unterschrift Versiegelung"
+    setup = setup_state()
+    s = (setup or {}).get("sealing")
+    if not s:
+        return line(OK, name, "noch nicht geprüft (Einrichtung havora-sign-setup läuft alle 15 min)")
+    age = datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(s["time"])
+    stuck, failed = s.get("stuck") or [], s.get("failed_jobs", 0)
+    if stuck or failed:
+        parts = []
+        if stuck:
+            oldest = min((x["since"] for x in stuck if x.get("since")), default=None)
+            parts.append(plural(len(stuck), "Umschlag", "Umschläge") + " vollständig unterschrieben, aber seit über "
+                         f"{s.get('stuck_after_min', 30)} min nicht versiegelt" + (f" (älteste Unterschrift {oldest[:16].replace('T', ' ')} UTC)"
+                                                      if oldest else ""))
+        if failed:
+            parts.append(plural(failed, "gescheiterter Versiegelungsjob", "gescheiterte Versiegelungsjobs")
+                         + " in 24 h")
+        tsa = s.get("tsa_errors")
+        cause = (f"Ursache: Zeitstempeldienst (TSA) nicht erreichbar ({tsa} TimestampError im Log)" if tsa else
+                 "Ursache meist der Zeitstempeldienst (TSA, sign.timestamp_authority) oder das Siegel")
+        if s.get("gave_up"):
+            todo = f"automatisch aufgegeben bei {len(s['gave_up'])}: Reseal unter Admin in Documenso"
+        elif s.get("reseal"):
+            tries = max((x.get("attempts", 0) for x in stuck), default=0)
+            todo = "wird automatisch erneut versiegelt" + (f" (bisher {tries} Versuch(e))" if tries else "")
+        else:
+            todo = "automatisches Versiegeln aus (sign.reseal): Reseal unter Admin in Documenso"
+        return line(CRIT, name, "; ".join(parts) + f". {cause}; {todo}")
+    if age > datetime.timedelta(hours=1):
+        return line(WARN, name, f"Prüfung veraltet (zuletzt {s['time'][:16].replace('T', ' ')} UTC, "
+                    "havora-sign-setup läuft nicht?)")
+    if s.get("errors"):
+        return line(WARN, name, "Versiegeln anstoßen gescheitert: " + "; ".join(s["errors"])[:250])
+    resolved = s.get("failed_jobs_resolved", 0)
+    line(OK, name, "keine hängenden Versiegelungen"
+         + (f"; {plural(resolved, 'gescheiterter Job', 'gescheiterte Jobs')} in 24 h, inzwischen versiegelt"
+            if resolved else ""))
+
+
 def bridge():
     name = "Unterschrift Ablage"
     code, s = get_json(BRIDGE + "/healthz")
@@ -99,7 +149,8 @@ def bridge():
     if s.get("failed"):
         return line(CRIT, name, f"{s['failed']} Ablage(n) nach 24 h gescheitert: "
                     + "; ".join(s.get("failed_errors") or [])[:250])
-    if stuck:
+    # Hängendes Versiegeln meldet „Unterschrift Versiegelung“ (CRIT); hier nur ohne deren Zustand
+    if stuck and not (setup_state() or {}).get("sealing"):
         return line(WARN, name, f"{len(stuck)} Vorgang/Vorgänge unterschrieben, aber seit über 2 h nicht "
                     "versiegelt (Zeitstempeldienst erreichbar?)")
     if s.get("visual_warnings"):
@@ -111,4 +162,5 @@ def bridge():
 
 if __name__ == "__main__":
     documenso()
+    sealing()
     bridge()
