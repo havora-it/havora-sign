@@ -114,6 +114,22 @@
           "maxLength": 300,
           "description": "Website in der Fußzeile der Mails. Standard: website.redirect.url bei website.mode redirect, https://<domain.primary> bei static und external, sonst keine (die Betreiberseite gibt es noch nicht). Leer: keine Website"
         },
+        "team_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Name des gemeinsamen Teams in Documenso. Er steht im Betreff und Text der Signiermails, wenn eine Vorlage keinen eigenen Betreff hat. Standard: Firma aus customer.legal (mit Rechtsform), sonst customer.name"
+        },
+        "email_subject": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Standardbetreff der Signieranfrage in Sie-Form, auch für Erinnerungen („Erinnerung: …“). Platzhalter: {document.name}, {signer.name}. Documenso kennt keinen Standardbetreff je Organisation; die Einrichtung setzt ihn deshalb per Datenbank-Trigger in jeden neuen Umschlag und jede neue Vorlage ohne eigenen Betreff und trägt ihn in bestehende Vorlagen und Entwürfe ohne eigenen Betreff ein (eigene Betreffe bleiben). Standard: „Bitte unterschreiben Sie: {document.name}“. Leer: Betreff von Documenso („<Team> hat dich eingeladen …“)"
+        },
+        "email_message": {
+          "type": "string",
+          "maxLength": 5000,
+          "description": "Standardtext der Signieranfrage in Sie-Form, wie sign.email_subject für Umschläge und Vorlagen ohne eigenen Text. Platzhalter: {document.name}, {signer.name}. Standard: kurze Bitte mit Gruß der Firma. Leer: Text von Documenso"
+        },
         "reseal": {
           "type": "boolean",
           "default": true,

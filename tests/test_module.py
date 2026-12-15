@@ -1381,7 +1381,7 @@ def test_setup_old_config_after_upgrade(tmp_path, monkeypatch):
         out = real(path, cfg, **kw)
         if path.name == "setup.json.j2":
             conf = json.loads(out)
-            for key in ("branding", "website_url", "reseal"):
+            for key in ("branding", "website_url", "reseal", "team_name", "email_subject", "email_message"):
                 del conf[key]
             conf.update(hide_documenso_footer=False, company_details="Muster GmbH")
             out = json.dumps(conf)
@@ -1391,3 +1391,28 @@ def test_setup_old_config_after_upgrade(tmp_path, monkeypatch):
     assert done.returncode == 0, done.stdout + done.stderr
     assert spec["branding"] is True and spec["hide_footer"] is False and spec["website_url"] == ""
     assert spec["company_details"] == "Muster GmbH" and "sealing" in state
+    # Betreff/Text nicht anfassen, bis apply die neue sign-setup.json schreibt
+    assert spec["email_subject"] is None and spec["email_message"] is None
+
+
+def test_setup_json_team_name_and_email_defaults():
+    cfg = config()
+    cfg["customer"]["legal"] = LEGAL
+    setup = json.loads(render(MODULE / "templates/setup.json.j2", cfg))
+    assert setup["team_name"] == "Muster GmbH"
+    assert setup["email_subject"] == "Bitte unterschreiben Sie: {document.name}"
+    assert setup["email_message"].startswith("Guten Tag {signer.name},\n\nbitte prüfen und unterschreiben Sie")
+    assert setup["email_message"].endswith("Mit freundlichen Grüßen\nMuster GmbH")
+    cfg = config({"team_name": "Vertrieb", "email_subject": "", "email_message": "Hallo"})
+    jsonschema.validate({"sign": cfg["sign"]}, SCHEMA)
+    setup = json.loads(render(MODULE / "templates/setup.json.j2", cfg))
+    assert (setup["team_name"], setup["email_subject"], setup["email_message"]) == ("Vertrieb", "", "Hallo")
+
+
+def test_setup_passes_email_defaults_and_remembers(tmp_path):
+    done, spec, _ = run_setup(tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert spec["team_name"] == "Muster GmbH" and spec["email_subject"].startswith("Bitte unterschreiben Sie")
+    assert spec["previous_subject"] is None
+    done, spec, _ = run_setup(tmp_path)
+    assert spec["previous_subject"] == spec["email_subject"] and spec["previous_message"] == spec["email_message"]

@@ -38,6 +38,11 @@
     "company_details": sign.get('company_details') or address,
     "website_url": sign.get('website_url', site),
     "reseal": sign.reseal,
+    "team_name": sign.get('team_name') or company,
+    "email_subject": sign.get('email_subject', 'Bitte unterschreiben Sie: {document.name}'),
+    "email_message": sign.get('email_message', 'Guten Tag {signer.name},\n\nbitte prüfen und unterschreiben Sie das '
+                                               'Dokument „{document.name}“ über die Schaltfläche in dieser Mail.\n\n'
+                                               'Mit freundlichen Grüßen\n' ~ company),
     "seal": {"mode": sign.seal.mode,
              "file": sign.seal.file | default(none),
              "passphrase_file": sign.seal.passphrase_file | default(none),

@@ -50,7 +50,25 @@ function model(name) {
   };
 }
 
+// SQL über $executeRawUnsafe/$queryRawUnsafe: nur, was der Abschnitt
+// Standardbetreff braucht (Tabelle havora_email_defaults, Trigger)
+const sql = async (text, ...values) => {
+  (db.sql ??= []).push(text.split('\n')[0]);
+  if (text.startsWith('SELECT key, value FROM havora_email_defaults')) {
+    return Object.entries(db.havora_email_defaults ?? {}).map(([key, value]) => ({ key, value }));
+  }
+  if (text.startsWith('INSERT INTO havora_email_defaults')) {
+    (db.havora_email_defaults ??= {})[values[0]] = values[1];
+    return 1;
+  }
+  if (text.startsWith('SELECT 1 FROM pg_trigger')) return db.trigger ? [{ '?column?': 1 }] : [];
+  if (text.startsWith('CREATE TRIGGER')) db.trigger = true;
+  return 0;
+};
+
 export const prisma = new Proxy({
+  $executeRawUnsafe: sql,
+  $queryRawUnsafe: sql,
   $transaction: async ops => Promise.all(ops),
   $disconnect: async () => writeFileSync(FILE, JSON.stringify(db, null, 2)),
 }, { get: (t, k) => (k in t ? t[k] : (t[k] = model(k))) });
