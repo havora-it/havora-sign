@@ -82,9 +82,9 @@
         },
         "timestamp_authority": {
           "type": "string",
-          "pattern": "^(https?://[^\\s,]+)?$",
-          "default": "http://timestamp.digicert.com",
-          "description": "Zeitstempeldienst (RFC 3161) für jedes Siegel (Entscheidung E4). Nur EIN Dienst: Documenso wählt aus einer Liste zufällig. Fällt er aus, versiegelt Documenso nicht und versucht es später erneut (havora status warnt). Leer: kein Zeitstempel (nicht empfohlen). Die einzige gewollte Verbindung nach außen"
+          "pattern": "^(https?://[^\\s,]+(,https?://[^\\s,]+)*)?$",
+          "default": "http://timestamp.digicert.com,http://timestamp.sectigo.com/qualified",
+          "description": "Zeitstempeldienste (RFC 3161) für jedes Siegel (Entscheidung E4), mehrere durch Komma getrennt. Documenso wählt für jede Versiegelung zufällig einen; scheitert er, wiederholt Documenso den Auftrag (wieder mit zufälliger Wahl), und havora-sign stößt hängende Versiegelungen erneut an (sign.reseal). Mit zwei Diensten überbrückt das den Ausfall eines Dienstes. Standard: DigiCert und der qualifizierte Zeitstempeldienst von Sectigo Europe (Spanien, eIDAS); Alternative z. B. http://time.certum.pl (Asseco, Polen). Leer: kein Zeitstempel (nicht empfohlen). Die einzigen gewollten Verbindungen nach außen"
         },
         "signing_reason": {
           "type": "string",
@@ -92,15 +92,32 @@
           "maxLength": 120,
           "description": "Grund im Siegel. Standard: „Elektronisch unterzeichnet – <customer.name>“"
         },
+        "branding": {
+          "type": "boolean",
+          "default": true,
+          "description": "Branding in Documenso aus der Antwortdatei setzen: Fußzeile der Mails mit sign.company_details statt „Documenso, Inc., San Francisco“, Link auf sign.website_url. Gilt für die gemeinsame Organisation (Teams erben; ein Team mit Branding „aus“ erbt wieder) und für weitere Organisationen ohne eigenes Branding; eigenes Branding bleibt. false: Branding in der Oberfläche bleibt unangetastet"
+        },
         "hide_documenso_footer": {
           "type": "boolean",
-          "default": false,
-          "description": "Fußzeile „Documenso, Inc., San Francisco“ in Mails und Zertifikat durch die Firmendaten ersetzen (Claim-Flags allowCustomBranding und hidePoweredBy). Standard aus, bis Documenso bestätigt, dass das in der Community Edition erlaubt ist (Anfrage, ADR 0044)"
+          "default": true,
+          "description": "Hinweis „gesendet mit Documenso“ in Mails, Prüfprotokoll und Zertifikat ausblenden (Claim-Flag hidePoweredBy). Zulässig in der Community Edition: AGPL-3.0 ohne Zusatzbedingungen nach § 7, das Flag gehört nicht zum Enterprise-Code. Die Oberfläche nennt Documenso weiter als Grundlage"
         },
         "company_details": {
           "type": "string",
+          "minLength": 1,
           "maxLength": 500,
-          "description": "Firmendaten für die Fußzeile (nur mit hide_documenso_footer), z. B. Name und Anschrift. Standard: customer.name"
+          "description": "Firmenangaben in der Fußzeile der Mails an Unterzeichner (mehrzeilig möglich). Standard: Firma und Anschrift aus customer.legal (company, legal_form, street, postal_code, city; country nur außer DE)"
+        },
+        "website_url": {
+          "type": "string",
+          "pattern": "^(https?://[^\\s]+)?$",
+          "maxLength": 300,
+          "description": "Website in der Fußzeile der Mails. Standard: website.redirect.url bei website.mode redirect, https://<domain.primary> bei static und external, sonst keine (die Betreiberseite gibt es noch nicht). Leer: keine Website"
+        },
+        "reseal": {
+          "type": "boolean",
+          "default": true,
+          "description": "Hängende Versiegelungen (alle Unterzeichner fertig, Umschlag seit über 30 min nicht abgeschlossen) automatisch erneut anstoßen wie „Reseal“ unter Admin in Documenso: bei der Einrichtung alle 15 min, je Umschlag mit wachsendem Abstand (30 min bis 24 h, höchstens 12 Versuche), Protokoll im Journal von havora-sign-setup. havora status meldet hängende Umschläge in jedem Fall als CRIT"
         },
         "paperless": {
           "description": "Ablage unterschriebener Dokumente in Paperless-ngx (nur mit havora-dms): Dokumenttypen",

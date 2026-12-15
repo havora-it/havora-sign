@@ -21,7 +21,16 @@
    mit Mailadresse, gelesen per ldbsearch über havora-samba-exec
    (havora-identity), dazu die feste Liste admins. Ist das AD nicht
    lesbar, bleiben die Rollen unverändert (Fehler im Zustand).
-3. Paperless (havora-dms läuft): lib/paperless_setup.py per podman exec im
+   Branding der Organisation aus der Antwortdatei (Firma, Anschrift,
+   Website) statt der Fußzeile „Documenso, Inc., San Francisco“.
+3. Versiegelung (lib/documenso_seal.mjs per podman exec): Umschläge, die
+   alle unterschrieben haben, aber seit über 30 min nicht abgeschlossen
+   sind, und gescheiterte Jobs internal.seal-document der letzten 24 h
+   (Zustand sealing für havora status). Mit sign.reseal stößt der Schritt
+   das Versiegeln erneut an wie „Reseal“ unter Admin, je Umschlag mit
+   Backoff (30 min, verdoppelt bis 24 h, höchstens 12 Versuche; Zustand
+   in /var/lib/havora-sign/reseal.json), Protokoll im Journal.
+4. Paperless (havora-dms läuft): lib/paperless_setup.py per podman exec im
    Container havora-dms-paperless (Dienstnutzer havora-sign, Token,
    Typen, Tags, Felder, Ansicht).
 
@@ -35,7 +44,10 @@ Umgebung für Tests: HAVORA_SIGN_SETUP (Pfad der Einstellungen),
 HAVORA_SIGN_STATE (Zustandsverzeichnis), HAVORA_SIGN_EXEC (Programm statt
 podman exec: <prog> <container> <befehl…>), HAVORA_SIGN_UNIT_STATE
 (JSON {nutzer: zustand} statt systemctl), HAVORA_SIGN_NO_CHOWN,
-HAVORA_SAMBA_EXEC (statt /usr/sbin/havora-samba-exec).
+HAVORA_SIGN_STUCK_AFTER_MIN und HAVORA_SIGN_RESEAL_FIRST_MIN (Schwelle bzw.
+erster Abstand in Minuten statt 30),
+HAVORA_SAMBA_EXEC (statt /usr/sbin/havora-samba-exec), HAVORA_SIGN_JOURNAL
+(Programm statt journalctl).
 """
 import base64
 import datetime
@@ -70,6 +82,15 @@ SAM = "/var/lib/samba/private/sam.ldb"
 IN_CHAIN = "1.2.840.113556.1.4.1941"      # LDAP_MATCHING_RULE_IN_CHAIN: verschachtelt wie Authelia
 NORMAL_ACCOUNT = "805306368"
 ACCOUNT_DISABLED = 0x2
+# Versiegelung: hängend ab 30 min, gescheiterte Jobs der letzten 24 h;
+# erneut anstoßen mit Backoff 30 min · 2^(Versuch-1), höchstens 24 h, 12 Versuche
+STUCK_AFTER_MIN = int(os.environ.get("HAVORA_SIGN_STUCK_AFTER_MIN") or 30)
+FAILED_HOURS = 24
+RESEAL_FILE = "reseal.json"
+RESEAL_FIRST_MIN = int(os.environ.get("HAVORA_SIGN_RESEAL_FIRST_MIN") or 30)
+RESEAL_MAX_MIN = 24 * 60
+RESEAL_MAX_ATTEMPTS = 12
+JOURNAL = os.environ.get("HAVORA_SIGN_JOURNAL") or "journalctl"
 
 
 class NotReady(Exception):
@@ -388,8 +409,11 @@ def documenso(conf, bridge):
             "team_name": "Verträge", "team_url": "havora-vertraege", "org_url": "havora",
             "admins": conf["resolved_admins"], "api_token": token,
             "webhook_url": conf["webhook_url"], "webhook_secret": bridge["webhook_secret"],
-            "timezone": conf["timezone"], "hide_footer": conf["hide_documenso_footer"],
-            "company_details": conf["company_details"]}
+            "timezone": conf["timezone"],
+            # Ältere /etc/havora/sign-setup.json (Paket neu, apply noch nicht gelaufen)
+            "branding": conf.get("branding", True), "hide_footer": conf.get("hide_documenso_footer", True),
+            "company_details": conf.get("company_details") or conf["organisation_name"],
+            "website_url": conf.get("website_url") or ""}
     result = podman_exec(USER, CONTAINER, ["node", "--input-type=module", "-e", code], spec,
                          workdir="/app/apps/remix")
     # Teams mit Token und Webhook der Brücke: Abgleich und Abruf gehen über alle
@@ -397,6 +421,109 @@ def documenso(conf, bridge):
              for t in result.get("teams") or []]
     write_file(os.path.join(conf["home"], TEAMS), json.dumps(teams, indent=2, ensure_ascii=False) + "\n")
     return result
+
+
+def parse_time(text):
+    try:
+        return datetime.datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def reseal_delay(attempts):
+    """Wartezeit nach dem n-ten Anstoß: 30 min, 1 h, 2 h … höchstens 24 h."""
+    return datetime.timedelta(minutes=min(RESEAL_FIRST_MIN * 2 ** max(attempts - 1, 0), RESEAL_MAX_MIN))
+
+
+def reseal_blocked(memory, now):
+    """Umschläge, die gerade nicht erneut angestoßen werden (Backoff bzw. aufgegeben)."""
+    out = []
+    for eid, m in memory.items():
+        last = parse_time(m.get("last"))
+        if m.get("attempts", 0) >= RESEAL_MAX_ATTEMPTS or (last and now < last + reseal_delay(m.get("attempts", 0))):
+            out.append(eid)
+    return sorted(out)
+
+
+def reseal_update(memory, result, now):
+    """Backoff-Zustand nach einem Lauf: angestoßene zählen hoch, erledigte fallen heraus."""
+    stuck = {s["id"] for s in result.get("stuck") or []}
+    for eid in result.get("triggered") or []:
+        m = memory.setdefault(eid, {"attempts": 0})
+        m["attempts"] = m.get("attempts", 0) + 1
+        m["last"] = now.isoformat(timespec="seconds")
+    done = sorted(eid for eid in memory if eid not in stuck)
+    for eid in done:
+        del memory[eid]
+    return done
+
+
+def tsa_errors():
+    """Anzahl TimestampError im Log von Documenso (24 h); None, wenn nicht lesbar."""
+    try:
+        match = [f"_UID={pwd.getpwnam(USER).pw_uid}"]
+    except KeyError:
+        if JOURNAL == "journalctl":
+            return None
+        match = []          # Tests: Ersatzprogramm ohne Dienstnutzer
+    try:
+        done = subprocess.run([JOURNAL, "-q", "--no-pager", "-o", "cat", "--since", f"-{FAILED_HOURS}h",
+                               *match, "-g", "TimestampError"], capture_output=True, text=True,
+                              timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode not in (0, 1):
+        return None
+    return sum(1 for line in done.stdout.splitlines() if "TimestampError" in line)
+
+
+def sealing(conf, bridge):
+    """Hängende Versiegelungen prüfen und erneut anstoßen (Schritt 3)."""
+    if not unit_active(USER, f"{CONTAINER}.service"):
+        raise NotReady("Documenso läuft noch nicht")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    path = os.path.join(STATE, RESEAL_FILE)
+    try:
+        memory = read_json(path)
+    except (OSError, ValueError):
+        memory = {}
+    reseal = conf.get("reseal", True)
+    with open(os.path.join(LIB, "documenso_seal.mjs"), encoding="utf-8") as f:
+        code = f.read()
+    spec = {"stuck_after_min": STUCK_AFTER_MIN, "failed_hours": FAILED_HOURS, "reseal": reseal,
+            "blocked": reseal_blocked(memory, now)}
+    result = podman_exec(USER, CONTAINER, ["node", "--input-type=module", "-e", code], spec,
+                         workdir="/app/apps/remix")
+    done = reseal_update(memory, result, now)
+    write_file(path, json.dumps(memory, indent=2) + "\n", user="root")
+    stuck = result.get("stuck") or []
+    for s in stuck:
+        s["attempts"] = (memory.get(s["id"]) or {}).get("attempts", 0)
+    gave_up = sorted(eid for eid, m in memory.items() if m.get("attempts", 0) >= RESEAL_MAX_ATTEMPTS)
+    out = {"time": now.isoformat(timespec="seconds"), "stuck": stuck,
+           "failed_jobs": result.get("failed_jobs", 0), "failed_jobs_resolved": result.get("failed_jobs_resolved", 0),
+           "triggered": result.get("triggered") or [], "running": result.get("running") or [],
+           "gave_up": gave_up, "reseal": reseal, "errors": result.get("errors") or [],
+           "stuck_after_min": STUCK_AFTER_MIN}
+    if stuck or out["failed_jobs"]:
+        out["tsa_errors"] = tsa_errors()
+        oldest = min((s["since"] for s in stuck if s.get("since")), default=None)
+        log(f"Versiegelung: {len(stuck)} Umschlag/Umschläge unterschrieben, aber nicht versiegelt"
+            + (f" (älteste Unterschrift {oldest})" if oldest else "")
+            + f", {out['failed_jobs']} gescheiterte Jobs internal.seal-document in {FAILED_HOURS} h"
+            + (f", {out['tsa_errors']} TimestampError im Log von Documenso" if out.get("tsa_errors") else ""))
+    for eid in out["triggered"]:
+        log(f"Versiegelung erneut angestoßen: {eid} (Versuch {memory[eid]['attempts']} von {RESEAL_MAX_ATTEMPTS})")
+    for eid in out["running"]:
+        log(f"Versiegelung läuft noch: {eid}")
+    for eid in done:
+        log(f"Versiegelung erledigt bzw. Umschlag nicht mehr offen: {eid}")
+    for eid in gave_up:
+        log(f"FEHLER Versiegelung aufgegeben nach {RESEAL_MAX_ATTEMPTS} Versuchen: {eid} (Admin: Reseal in Documenso)")
+    for e in out["errors"]:
+        log(f"FEHLER Versiegelung anstoßen: {e}")
+    out["changed"] = [f"reseal:{eid}" for eid in out["triggered"]]
+    return out
 
 
 LOADER = "import sys, json; d = json.load(sys.stdin); exec(d['code'], {'SPEC': d['spec'], '__name__': 'havora'})"
@@ -464,7 +591,7 @@ def main():
         state["errors"].append(f"Admins aus dem AD nicht lesbar, Rollen unverändert: {e}"[:500])
         log(f"FEHLER Admins: {e}")
         code = 1
-    for name, step in (("documenso", documenso), ("paperless", paperless)):
+    for name, step in (("documenso", documenso), ("sealing", sealing), ("paperless", paperless)):
         try:
             state[name] = step(conf, bridge)
             log(f"{name}: {', '.join(state[name].get('changed') or []) or 'unverändert'}")

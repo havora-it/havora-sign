@@ -70,14 +70,16 @@ SPEC = {"service_email": "havora-sign@muster.de", "organisation_name": "Muster G
         "team_url": "havora-vertraege", "org_url": "havora",
         "admins": ["anna@muster.de", "max@muster.de", "neu@muster.de"],
         "api_token": "api_basis", "webhook_url": "http://169.254.1.3:8237/hook/documenso",
-        "webhook_secret": "w", "timezone": "Europe/Berlin", "hide_footer": False, "company_details": "Muster GmbH"}
+        "webhook_secret": "w", "timezone": "Europe/Berlin", "branding": True, "hide_footer": True,
+        "company_details": "Muster GmbH\nHauptstraße 1\n12345 Musterstadt", "website_url": "https://www.muster.de"}
+SEAL_SCRIPT = ROOT / "module/lib/documenso_seal.mjs"
 
 
-def run(tmp_path, db, spec=SPEC):
+def run(tmp_path, db, spec=SPEC, script=SCRIPT, extra_env=None):
     path = tmp_path / "db.json"
     path.write_text(json.dumps(db))
-    env = dict(os.environ, HAVORA_DOCUMENSO_BASE=str(FAKE), HAVORA_FAKE_DB=str(path))
-    done = subprocess.run(["node", "--input-type=module", "-e", SCRIPT.read_text()], input=json.dumps(spec),
+    env = dict(os.environ, HAVORA_DOCUMENSO_BASE=str(FAKE), HAVORA_FAKE_DB=str(path), **(extra_env or {}))
+    done = subprocess.run(["node", "--input-type=module", "-e", script.read_text()], input=json.dumps(spec),
                           env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.splitlines()[-1]), json.loads(path.read_text())
@@ -213,3 +215,147 @@ def test_new_team_and_changed_token(tmp_path):
     assert tokens["team2"] == sha512(sign_bridge.team_token("api_neu", "team2"))
     assert all(h["enabled"] for h in db["webhook"] if h["webhookUrl"] == HOOK)
     assert "webhook:beta" in result["changed"] and "webhook:einkauf" in result["changed"]
+
+
+# --- Branding (Fußzeile der Mails) ----------------------------------------------------
+def test_branding_organisation_and_claim(tmp_path):
+    """Firmenangaben statt „Documenso, Inc., San Francisco“; hidePoweredBy nach hide_footer."""
+    result, db = run(tmp_path, seed())
+    s = db["organisationGlobalSettings"][0]
+    assert s["brandingEnabled"] is True and s["brandingUrl"] == "https://www.muster.de"
+    assert s["brandingCompanyDetails"] == "Muster GmbH\nHauptstraße 1\n12345 Musterstadt"
+    flags = db["organisationClaim"][0]["flags"]
+    assert flags["allowCustomBranding"] is True and flags["hidePoweredBy"] is True and flags["signingReminders"]
+    assert "settings" in result["changed"] and "claim" in result["changed"]
+    again, db2 = run(tmp_path, db)
+    assert again["changed"] == [] and db2 == db
+
+
+def test_branding_keeps_powered_by_when_asked(tmp_path):
+    _, db = run(tmp_path, seed(), dict(SPEC, hide_footer=False))
+    flags = db["organisationClaim"][0]["flags"]
+    assert flags["allowCustomBranding"] is True and flags["hidePoweredBy"] is False
+    assert db["organisationGlobalSettings"][0]["brandingEnabled"] is True
+
+
+def test_branding_off_leaves_ui_settings(tmp_path):
+    """branding false: eigene Einstellungen aus der Oberfläche bleiben."""
+    db = seed()
+    db["organisationGlobalSettings"][0].update(brandingEnabled=True, brandingCompanyDetails="Von Hand",
+                                               brandingUrl="https://hand.de")
+    db["organisationClaim"][0]["flags"].update(allowCustomBranding=True, hidePoweredBy=True)
+    _, after = run(tmp_path, copy.deepcopy(db), dict(SPEC, branding=False))
+    assert after["organisationGlobalSettings"][0]["brandingCompanyDetails"] == "Von Hand"
+    assert after["organisationClaim"][0]["flags"]["hidePoweredBy"] is True
+
+
+def test_branding_teams_inherit_and_other_organisations(tmp_path):
+    db = seed_teams()
+    # Team beta hat Branding „aus“ (false): erbt wieder; persönliche Organisation von anna ohne Branding
+    db["team"][1]["teamGlobalSettingsId"] = "ts2"
+    db["team"][0]["teamGlobalSettingsId"] = "ts1"
+    db["teamGlobalSettings"] = [{"id": "ts1", "brandingEnabled": None}, {"id": "ts2", "brandingEnabled": False}]
+    anna = next(o for o in db["organisation"] if o["id"] == "org_anna")
+    anna.update(organisationClaimId="claim_anna", organisationGlobalSettingsId="set_anna")
+    db["organisationClaim"].append({"id": "claim_anna", "teamCount": 1, "memberCount": 1, "flags": {}})
+    db["organisationGlobalSettings"].append({"id": "set_anna", "brandingEnabled": False,
+                                             "brandingCompanyDetails": "", "brandingUrl": ""})
+    result, after = run(tmp_path, db)
+    ts = {s["id"]: s["brandingEnabled"] for s in after["teamGlobalSettings"]}
+    assert ts == {"ts1": None, "ts2": None} and "branding_inherit:beta" in result["changed"]
+    own = next(s for s in after["organisationGlobalSettings"] if s["id"] == "set_anna")
+    assert own["brandingEnabled"] is True and own["brandingCompanyDetails"].startswith("Muster GmbH")
+    claim = next(c for c in after["organisationClaim"] if c["id"] == "claim_anna")
+    # Grenzen der persönlichen Organisation bleiben, nur die Branding-Flags
+    assert claim["flags"] == {"allowCustomBranding": True, "hidePoweredBy": True} and claim["teamCount"] == 1
+    # Eigenes Branding einer weiteren Organisation bleibt
+    own.update(brandingCompanyDetails="Anna privat")
+    again, after2 = run(tmp_path, after)
+    assert again["changed"] == []
+    assert next(s for s in after2["organisationGlobalSettings"] if s["id"] == "set_anna")[
+        "brandingCompanyDetails"] == "Anna privat"
+
+
+# --- Versiegelung überwachen und erneut anstoßen (lib/documenso_seal.mjs) -------------
+NOW = "2026-12-14T12:00:00.000Z"
+
+
+def envelope(eid, num, status="PENDING", deleted=None):
+    return {"id": eid, "secondaryId": f"document_{num}", "title": f"Vertrag {num}", "status": status,
+            "type": "DOCUMENT", "deletedAt": deleted}
+
+
+def rcpt(eid, status, signed, role="SIGNER"):
+    return {"envelopeId": eid, "role": role, "signingStatus": status, "signedAt": signed}
+
+
+def seal_db():
+    return {
+        "envelope": [envelope("env_alt", 1), envelope("env_neu", 2), envelope("env_offen", 3),
+                     envelope("env_fertig", 4, "COMPLETED"), envelope("env_abgelehnt", 5),
+                     envelope("env_geloescht", 6, deleted="2026-12-14T08:00:00.000Z"),
+                     envelope("env_lauf", 7)],
+        "recipient": [
+            # alle unterschrieben, seit 3 h: hängt; CC zählt nicht
+            rcpt("env_alt", "SIGNED", "2026-12-14T08:00:00.000Z"), rcpt("env_alt", "SIGNED", "2026-12-14T09:00:00.000Z"),
+            rcpt("env_alt", "NOT_SIGNED", None, role="CC"),
+            # gerade erst unterschrieben (10 min): noch nicht
+            rcpt("env_neu", "SIGNED", "2026-12-14T11:50:00.000Z"),
+            # einer fehlt noch
+            rcpt("env_offen", "SIGNED", "2026-12-14T08:00:00.000Z"), rcpt("env_offen", "NOT_SIGNED", None),
+            rcpt("env_fertig", "SIGNED", "2026-12-14T08:00:00.000Z"),
+            # Ablehnung versiegelt ebenfalls
+            rcpt("env_abgelehnt", "REJECTED", "2026-12-14T09:00:00.000Z"), rcpt("env_abgelehnt", "NOT_SIGNED", None),
+            rcpt("env_geloescht", "SIGNED", "2026-12-14T08:00:00.000Z"),
+            # Job läuft gerade
+            rcpt("env_lauf", "SIGNED", "2026-12-14T08:00:00.000Z"),
+        ],
+        "backgroundJob": [
+            {"jobId": "internal.seal-document", "status": "FAILED", "payload": {"documentId": 1},
+             "updatedAt": "2026-12-14T09:30:00.000Z"},
+            {"jobId": "internal.seal-document", "status": "FAILED", "payload": {"documentId": 4},
+             "updatedAt": "2026-12-14T09:30:00.000Z"},
+            # älter als 24 h: zählt nicht
+            {"jobId": "internal.seal-document", "status": "FAILED", "payload": {"documentId": 1},
+             "updatedAt": "2026-12-12T09:30:00.000Z"},
+            {"jobId": "internal.seal-document", "status": "PROCESSING", "payload": {"documentId": 7},
+             "updatedAt": "2026-12-14T11:55:00.000Z"},
+            {"jobId": "internal.send-signing-email", "status": "FAILED", "payload": {"documentId": 1},
+             "updatedAt": "2026-12-14T09:30:00.000Z"},
+        ],
+    }
+
+
+def run_seal(tmp_path, db, **spec):
+    spec = {"stuck_after_min": 30, "failed_hours": 24, "reseal": True, "blocked": [], **spec}
+    return run(tmp_path, db, spec, SEAL_SCRIPT, {"HAVORA_NOW": NOW, "HAVORA_SEAL_WAIT_MS": "0"})
+
+
+def test_seal_finds_stuck_and_failed(tmp_path):
+    result, db = run_seal(tmp_path, seal_db(), reseal=False)
+    assert [s["id"] for s in result["stuck"]] == ["env_alt", "env_abgelehnt", "env_lauf"]
+    alt = result["stuck"][0]
+    assert alt["document_id"] == 1 and alt["since"] == "2026-12-14T09:00:00.000Z" and alt["title"] == "Vertrag 1"
+    assert result["failed_jobs"] == 1 and result["failed_jobs_resolved"] == 1
+    assert result["triggered"] == [] and "triggered" not in db
+
+
+def test_seal_triggers_like_reseal_button(tmp_path):
+    result, db = run_seal(tmp_path, seal_db(), blocked=["env_abgelehnt"])
+    # wie trpc admin reseal: internal.seal-document, isResealing false (Umschlag noch offen)
+    assert db["triggered"] == [{"name": "internal.seal-document", "payload": {"documentId": 1, "isResealing": False}}]
+    assert result["triggered"] == ["env_alt"] and result["running"] == ["env_lauf"]
+    # Status nie per SQL umgestellt
+    assert [e["status"] for e in db["envelope"]] == [e["status"] for e in seal_db()["envelope"]]
+
+
+def test_seal_trigger_error_reported(tmp_path):
+    path = tmp_path / "db.json"
+    path.write_text(json.dumps(seal_db()))
+    env = dict(os.environ, HAVORA_DOCUMENSO_BASE=str(FAKE), HAVORA_FAKE_DB=str(path), HAVORA_NOW=NOW,
+               HAVORA_SEAL_WAIT_MS="0", HAVORA_FAKE_TRIGGER_FAIL="1")
+    spec = {"reseal": True, "blocked": []}
+    done = subprocess.run(["node", "--input-type=module", "-e", SEAL_SCRIPT.read_text()], input=json.dumps(spec),
+                          env=env, capture_output=True, text=True, timeout=60)
+    result = json.loads(done.stdout.splitlines()[-1])
+    assert result["triggered"] == [] and result["errors"][0].startswith("env_alt: Test: Auftrag abgelehnt")

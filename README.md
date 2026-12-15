@@ -37,13 +37,22 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
   Text bleibt im Textlayer des PDF (Kopieren, `pdftotext`). Das signierte PDF
   ändert die Brücke nicht (Siegel); sie entfernt die Platzhalter aber aus dem
   Volltext in Paperless (`content`), damit die Suche sie nicht findet.
-- Ausgehend (Documenso, Port 80): Zeitstempel (`timestamp.digicert.com`) und
-  für die Langzeitprüfung (LTV) OCSP und Aussteller-Zertifikate der TSA
-  (`ocsp.digicert.com`, `cacerts.digicert.com`, ggf. `crl*.digicert.com`), über
+- Ausgehend (Documenso, Port 80): Zeitstempel (`timestamp.digicert.com`,
+  `timestamp.sectigo.com`; ab 0.6.0 zwei Dienste, je Versiegelung zufällig
+  einer) und für die Langzeitprüfung (LTV) OCSP und Aussteller-Zertifikate der
+  TSA (`ocsp.digicert.com`, `cacerts.digicert.com`, ggf. `crl*.digicert.com`,
+  entsprechend `*.sectigo.com`), über
   wechselnde CDN-Adressen. Rootless-Container gehen über pasta mit den Sockets
   des Hosts nach außen; die Host-Firewall schränkt das nicht ein. Wer ausgehend
   filtert, muss diese Namen freigeben (bzw. die eigene TSA aus
   `sign.timestamp_authority` und deren OCSP/AIA).
+
+- Versiegelung: Scheitert der Zeitstempel, bleibt ein fertig unterschriebener
+  Umschlag `PENDING`. `havora status` meldet das als CRIT („Unterschrift
+  Versiegelung“), die Einrichtung stößt die Versiegelung wie „Reseal“ erneut
+  an (Backoff bis 24 h, höchstens 12 Versuche, `sign.reseal`).
+- Branding: Firma und Anschrift aus `customer.legal` in der Fußzeile der Mails
+  statt der Anschrift von Documenso in San Francisco (`sign.branding`).
 
 ## Einschalten (Testserver)
 
