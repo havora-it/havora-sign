@@ -1,7 +1,7 @@
 Source: havora-sign
 Section: admin
 Priority: optional
-Maintainer: Thorsten Spille <thorsten.spille@gmail.com>
+Maintainer: Thorsten Spille <thorsten@spille-it.de>
 Build-Depends: debhelper-compat (= 13)
 Standards-Version: 4.7.2
 Homepage: https://code.bashclub.org/freehold-office/havora-sign
