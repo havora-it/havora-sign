@@ -16,7 +16,14 @@ havora-sign (0.7.0) unstable; urgency=medium
     („… hat dich eingeladen“, „Fahre fort, indem du …“ in Einladung,
     Erinnerung und Abschluss); ändern ginge nur mit Patch.
 
- -- Thorsten Spille <thorsten.spille@gmail.com>  Wed, 16 Dec 2026 12:00:00 +0100
+ -- Thorsten Spille <thorsten@spille-it.de>  Wed, 16 Dec 2026 12:20:00 +0100
+
+havora-sign (0.6.1) unstable; urgency=medium
+
+  * Paket: Maintainer-Adresse in debian/control auf die Adresse von Spille
+    IT umgestellt.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Wed, 16 Dec 2026 00:50:32 +0100
 
 havora-sign (0.6.0) unstable; urgency=medium
 

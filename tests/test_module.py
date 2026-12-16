@@ -220,8 +220,8 @@ def test_caddy_api():
                          "rewrite * /api/v2{re.sign_api.1}?{query}"]
     assert "reverse_proxy 127.0.0.1:8236 {" in block
     allowed = api_block(render(MODULE / "templates/proxy.caddy.j2", config(),
-                               api_allow=["192.168.24.254/32", "2001:db8::/64"]))
-    assert "import havora-only-internal-allow 192.168.24.254/32 2001:db8::/64\n" in allowed
+                               api_allow=["192.0.2.254/32", "2001:db8::/64"]))
+    assert "import havora-only-internal-allow 192.0.2.254/32 2001:db8::/64\n" in allowed
     assert "import havora-only-internal\n" not in allowed
     public = api_block(render(MODULE / "templates/proxy.caddy.j2", config(), api="public"))
     assert "havora-only-internal" not in public and "import havora-ratelimit sign_api" in public
