@@ -87,6 +87,8 @@ ACCOUNT_DISABLED = 0x2
 STUCK_AFTER_MIN = int(os.environ.get("HAVORA_SIGN_STUCK_AFTER_MIN") or 30)
 FAILED_HOURS = 24
 RESEAL_FILE = "reseal.json"
+# Zuletzt eingetragener Standardbetreff und -text (Vorlagen, Entwürfe)
+EMAIL_DEFAULTS = "email-defaults.json"
 RESEAL_FIRST_MIN = int(os.environ.get("HAVORA_SIGN_RESEAL_FIRST_MIN") or 30)
 RESEAL_MAX_MIN = 24 * 60
 RESEAL_MAX_ATTEMPTS = 12
@@ -405,17 +407,31 @@ def documenso(conf, bridge):
     with open(os.path.join(LIB, "documenso_setup.mjs"), encoding="utf-8") as f:
         code = f.read()
     token = bridge["documenso_token"]
+    # Zuletzt gesetzte Standardwerte für Betreff/Text: Vorlagen mit genau diesem Wert
+    # bekommen einen geänderten Standard, eigene Betreffe bleiben
+    defaults_file = os.path.join(STATE, EMAIL_DEFAULTS)
+    try:
+        previous = read_json(defaults_file)
+    except (OSError, ValueError):
+        previous = {}
     spec = {"service_email": conf["service_email"], "organisation_name": conf["organisation_name"],
-            "team_name": "Verträge", "team_url": "havora-vertraege", "org_url": "havora",
+            "team_name": conf.get("team_name") or conf["organisation_name"], "team_url": "havora-vertraege",
+            "org_url": "havora",
             "admins": conf["resolved_admins"], "api_token": token,
             "webhook_url": conf["webhook_url"], "webhook_secret": bridge["webhook_secret"],
             "timezone": conf["timezone"],
             # Ältere /etc/havora/sign-setup.json (Paket neu, apply noch nicht gelaufen)
             "branding": conf.get("branding", True), "hide_footer": conf.get("hide_documenso_footer", True),
             "company_details": conf.get("company_details") or conf["organisation_name"],
-            "website_url": conf.get("website_url") or ""}
+            "website_url": conf.get("website_url") or "",
+            # Standardbetreff und -text (Sie-Form); None: ältere sign-setup.json, nichts anfassen
+            "email_subject": conf.get("email_subject"), "email_message": conf.get("email_message"),
+            "previous_subject": previous.get("subject"), "previous_message": previous.get("message")}
     result = podman_exec(USER, CONTAINER, ["node", "--input-type=module", "-e", code], spec,
                          workdir="/app/apps/remix")
+    if spec["email_subject"] is not None or spec["email_message"] is not None:
+        write_file(defaults_file, json.dumps({"subject": spec["email_subject"], "message": spec["email_message"]},
+                                             ensure_ascii=False) + "\n", user="root")
     # Teams mit Token und Webhook der Brücke: Abgleich und Abruf gehen über alle
     teams = [{k: t.get(k) for k in ("id", "url", "name", "organisation", "personal", "main")}
              for t in result.get("teams") or []]

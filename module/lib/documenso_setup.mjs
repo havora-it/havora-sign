@@ -14,7 +14,9 @@
 //    "api_token" (Token der Brücke aus bridge.json, in Documenso nur als
 //    SHA-512; weitere Teams mit abgeleitetem Token, siehe Abschnitt 6),
 //    "webhook_url", "webhook_secret", "timezone", "branding" (Standard
-//    true), "hide_footer", "company_details", "website_url"}
+//    true), "hide_footer", "company_details", "website_url",
+//    "email_subject", "email_message" (null: nicht anfassen, "": Standard von
+//    Documenso), "previous_subject", "previous_message" (zuletzt gesetzt)}
 //
 // Ablauf:
 // - Dienstkonto service_email (ohne Passwort, Anmeldung per Passwort ist
@@ -36,6 +38,19 @@
 //   Branding „aus“ erbt wieder). Weitere Organisationen aktiver Nutzer
 //   (persönliche) bekommen dasselbe, solange ihr Branding aus ist; Logo
 //   und Farben bleiben unangetastet.
+// - Name des Teams team_url = team_name (Firma): Documenso setzt ihn in
+//   Betreff und Text der Signiermail ein.
+// - Standardbetreff und -text in Sie-Form: Documenso kennt keinen Standard
+//   je Organisation oder Team, nur DocumentMeta je Umschlag; Dokumente aus
+//   einer Vorlage übernehmen deren Betreff und Text. Deshalb:
+//   a) Trigger havora_email_defaults auf "DocumentMeta" (BEFORE INSERT):
+//      Jeder neue Umschlag und jede neue Vorlage ohne Betreff bzw. Text
+//      bekommt den Standard aus der Tabelle havora_email_defaults (UI, API,
+//      aus Vorlage). Ein leerer Standard lässt das Feld leer (Text von
+//      Documenso). Kein Eingriff in den Code von Documenso.
+//   b) Bestehende Vorlagen und Entwürfe (DRAFT) der abgedeckten Teams
+//      bekommen email_subject bzw. email_message, wenn ihr Feld leer ist oder
+//      noch den zuletzt gesetzten Standard trägt. Eigene Betreffe bleiben.
 // - Einstellungen: Deutsch, Zeitzone, TT.MM.JJJJ, Prüfprotokoll ins PDF
 //   (Entscheidung E8) und Unterzeichnungszertifikat.
 // - API-Token der Brücke (nur der Hash, wie createApiToken) und Webhook mit
@@ -92,6 +107,11 @@ if (!team) {
     organisationId: org.id, inheritMembers: true });
   team = await prisma.team.findUnique({ where: { url: spec.team_url } });
   result.changed.push('team');
+}
+if (team.name !== spec.team_name && spec.team_name) {
+  await prisma.team.update({ where: { id: team.id }, data: { name: spec.team_name } });
+  team = { ...team, name: spec.team_name };
+  result.changed.push('team_name');
 }
 if (team.organisationId !== org.id) {
   throw new Error(`Team ${spec.team_url} gehört nicht zur Organisation ${spec.org_url}`);
@@ -281,6 +301,65 @@ if (branding) {
     if (oc && JSON.stringify(flagsFor(oc.flags)) !== JSON.stringify(oc.flags)) {
       await prisma.organisationClaim.update({ where: { id: oc.id }, data: { flags: flagsFor(oc.flags) } });
       result.changed.push(`claim:${o.url}`);
+    }
+  }
+}
+
+// 8. Standardbetreff und -text (siehe Kopf)
+const wanted = { subject: spec.email_subject, message: spec.email_message };
+const previous = { subject: spec.previous_subject, message: spec.previous_message };
+if (wanted.subject != null || wanted.message != null) {
+  // a) Tabelle und Trigger für neue Umschläge
+  await prisma.$executeRawUnsafe('CREATE TABLE IF NOT EXISTS havora_email_defaults (key text PRIMARY KEY, value text NOT NULL)');
+  const stored = Object.fromEntries((await prisma.$queryRawUnsafe('SELECT key, value FROM havora_email_defaults'))
+    .map(r => [r.key, r.value]));
+  for (const key of ['subject', 'message']) {
+    if (wanted[key] == null || stored[key] === wanted[key]) continue;
+    await prisma.$executeRawUnsafe('INSERT INTO havora_email_defaults (key, value) VALUES ($1, $2) '
+      + 'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', key, wanted[key]);
+    result.changed.push(`email_default:${key}`);
+  }
+  await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION havora_email_defaults_fill() RETURNS trigger
+LANGUAGE plpgsql AS $f$
+DECLARE d text;
+BEGIN
+  IF coalesce(NEW.subject, '') = '' THEN
+    SELECT value INTO d FROM havora_email_defaults WHERE key = 'subject';
+    IF coalesce(d, '') <> '' THEN NEW.subject := d; END IF;
+  END IF;
+  IF coalesce(NEW.message, '') = '' THEN
+    SELECT value INTO d FROM havora_email_defaults WHERE key = 'message';
+    IF coalesce(d, '') <> '' THEN NEW.message := d; END IF;
+  END IF;
+  RETURN NEW;
+END
+$f$`);
+  const trigger = await prisma.$queryRawUnsafe(
+    `SELECT 1 FROM pg_trigger WHERE tgname = 'havora_email_defaults' AND tgrelid = '"DocumentMeta"'::regclass`);
+  if (!trigger.length) {
+    await prisma.$executeRawUnsafe('CREATE TRIGGER havora_email_defaults BEFORE INSERT ON "DocumentMeta" '
+      + 'FOR EACH ROW EXECUTE FUNCTION havora_email_defaults_fill()');
+    result.changed.push('email_default:trigger');
+  }
+  // b) bestehende Vorlagen und Entwürfe
+  for (const { team: t } of covered) {
+    const envs = await prisma.envelope.findMany({ where: { teamId: t.id, deletedAt: null },
+      select: { id: true, type: true, status: true, documentMetaId: true } });
+    for (const env of envs) {
+      if (!env.documentMetaId || !(env.type === 'TEMPLATE' || env.status === 'DRAFT')) continue;
+      const meta = await prisma.documentMeta.findUnique({ where: { id: env.documentMetaId } });
+      if (!meta) continue;
+      const data = {};
+      for (const key of ['subject', 'message']) {
+        if (wanted[key] == null) continue;
+        const now = meta[key] || '';
+        const target = wanted[key] || null;
+        if ((now === '' || (previous[key] && now === previous[key])) && (now || null) !== target) data[key] = target;
+      }
+      if (Object.keys(data).length) {
+        await prisma.documentMeta.update({ where: { id: meta.id }, data });
+        result.changed.push(`email_defaults:${env.id}`);
+      }
     }
   }
 }

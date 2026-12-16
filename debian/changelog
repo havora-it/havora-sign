@@ -1,3 +1,23 @@
+havora-sign (0.7.0) unstable; urgency=medium
+
+  * Signiermails in Sie-Form: Das gemeinsame Team (havora-vertraege) heißt
+    jetzt wie die Firma aus customer.legal (sign.team_name) statt
+    „Verträge“; Documenso setzt den Namen in Betreff und Text ein.
+  * Standardbetreff „Bitte unterschreiben Sie: {document.name}“ und
+    kurzer Text in Sie-Form (sign.email_subject, sign.email_message, leer:
+    Text von Documenso). Documenso hat dafür keine Einstellung je
+    Organisation oder Team: ein Trigger auf "DocumentMeta" (Tabelle
+    havora_email_defaults) setzt den Standard in jeden neuen Umschlag und
+    jede neue Vorlage ohne eigenen Betreff bzw. Text; bestehende Vorlagen
+    und Entwürfe bekommen ihn von der Einrichtung, ein geänderter Standard
+    ersetzt nur den bisherigen, eigene Betreffe bleiben. Erinnerungen
+    übernehmen den Betreff („Erinnerung: …“).
+  * Feste Sätze in den Mailvorlagen von Documenso bleiben in Du-Form
+    („… hat dich eingeladen“, „Fahre fort, indem du …“ in Einladung,
+    Erinnerung und Abschluss); ändern ginge nur mit Patch.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Wed, 16 Dec 2026 12:20:00 +0100
+
 havora-sign (0.6.1) unstable; urgency=medium
 
   * Paket: Maintainer-Adresse in debian/control auf die Adresse von Spille

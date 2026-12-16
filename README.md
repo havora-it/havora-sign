@@ -53,6 +53,14 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
   an (Backoff bis 24 h, höchstens 12 Versuche, `sign.reseal`).
 - Branding: Firma und Anschrift aus `customer.legal` in der Fußzeile der Mails
   statt der Anschrift von Documenso in San Francisco (`sign.branding`).
+- Signiermails in Sie-Form: Das gemeinsame Team heißt wie die Firma
+  (`sign.team_name`), Standardbetreff „Bitte unterschreiben Sie:
+  {document.name}“ und ein kurzer Text (`sign.email_subject`,
+  `sign.email_message`). Documenso kennt dafür keine Einstellung je
+  Organisation: ein Trigger auf `"DocumentMeta"` setzt den Standard in jeden
+  neuen Umschlag ohne eigenen Betreff, bestehende Vorlagen und Entwürfe
+  bekommen ihn von der Einrichtung. Die festen Sätze im Mailtext („… hat dich
+  eingeladen“, „Fahre fort, indem du …“) bleiben in Du-Form (nur mit Patch).
 
 ## Einschalten (Testserver)
 
@@ -65,8 +73,9 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
    SAMADCON eintragen.
 2. `havora module enable sign` (braucht dms).
 3. `https://sign.<domain>` intern öffnen, mit „Havora-Anmeldung“ anmelden. Nach
-   spätestens 15 min ist das Konto Mitglied der Organisation; Verträge im Team
-   „Verträge“ oder einem anderen Team anlegen.
+   spätestens 15 min ist das Konto Mitglied der Organisation; Verträge im
+   gemeinsamen Team (Name wie die Firma, `sign.team_name`) oder einem anderen
+   Team anlegen.
 
 ### Ablage nach Paperless: alle Teams (ab 0.5.2)
 

@@ -359,3 +359,70 @@ def test_seal_trigger_error_reported(tmp_path):
                           env=env, capture_output=True, text=True, timeout=60)
     result = json.loads(done.stdout.splitlines()[-1])
     assert result["triggered"] == [] and result["errors"][0].startswith("env_alt: Test: Auftrag abgelehnt")
+
+
+# --- Teamname und Standardbetreff/-text in Sie-Form (0.6.1) ------------------------
+SUBJECT = "Bitte unterschreiben Sie: {document.name}"
+MESSAGE = "Guten Tag {signer.name},\n\nbitte unterschreiben Sie.\n\nMit freundlichen Grüßen\nMuster GmbH"
+
+
+def seed_meta():
+    db = seed()
+    db["envelope"] = [
+        {"id": "tpl", "teamId": "team1", "type": "TEMPLATE", "status": "DRAFT", "deletedAt": None,
+         "documentMetaId": "m_tpl"},
+        {"id": "draft", "teamId": "team1", "type": "DOCUMENT", "status": "DRAFT", "deletedAt": None,
+         "documentMetaId": "m_draft"},
+        {"id": "sent", "teamId": "team1", "type": "DOCUMENT", "status": "PENDING", "deletedAt": None,
+         "documentMetaId": "m_sent"},
+        {"id": "own", "teamId": "team1", "type": "TEMPLATE", "status": "DRAFT", "deletedAt": None,
+         "documentMetaId": "m_own"},
+    ]
+    db["documentMeta"] = [{"id": "m_tpl", "subject": None, "message": None},
+                          {"id": "m_draft", "subject": "", "message": None},
+                          {"id": "m_sent", "subject": None, "message": None},
+                          {"id": "m_own", "subject": "Eigener Betreff", "message": "Eigener Text"}]
+    return db
+
+
+def metas(db):
+    return {m["id"]: (m["subject"], m["message"]) for m in db["documentMeta"]}
+
+
+def test_team_name_is_company(tmp_path):
+    db = seed()
+    db["team"][0]["name"] = "Verträge"
+    result, after = run(tmp_path, db, dict(SPEC, team_name="Muster GmbH"))
+    assert after["team"][0]["name"] == "Muster GmbH" and "team_name" in result["changed"]
+    again, _ = run(tmp_path, after, dict(SPEC, team_name="Muster GmbH"))
+    assert "team_name" not in again["changed"]
+
+
+def test_email_defaults_in_templates_and_drafts(tmp_path):
+    spec = dict(SPEC, email_subject=SUBJECT, email_message=MESSAGE, previous_subject=None, previous_message=None)
+    result, db = run(tmp_path, seed_meta(), spec)
+    m = metas(db)
+    # Vorlage und Entwurf bekommen den Standard, versendete und eigene bleiben
+    assert m["m_tpl"] == (SUBJECT, MESSAGE) and m["m_draft"] == (SUBJECT, MESSAGE)
+    assert m["m_sent"] == (None, None) and m["m_own"] == ("Eigener Betreff", "Eigener Text")
+    assert sorted(c for c in result["changed"] if c.startswith("email_defaults")) == \
+        ["email_defaults:draft", "email_defaults:tpl"]
+    # Trigger für neue Umschläge mit den Standards in havora_email_defaults
+    assert db["havora_email_defaults"] == {"subject": SUBJECT, "message": MESSAGE} and db["trigger"]
+    assert {"email_default:subject", "email_default:message", "email_default:trigger"} <= set(result["changed"])
+    assert any(s.startswith("CREATE OR REPLACE FUNCTION havora_email_defaults_fill") for s in db["sql"])
+    again, db2 = run(tmp_path, db, dict(spec, previous_subject=SUBJECT, previous_message=MESSAGE))
+    assert not [c for c in again["changed"] if c.startswith("email_default")]
+    assert metas(db2) == metas(db) and db2["havora_email_defaults"] == db["havora_email_defaults"]
+    # Geänderter Standard ersetzt nur den bisherigen Standard
+    new = dict(spec, email_subject="Neu: {document.name}", previous_subject=SUBJECT, previous_message=MESSAGE)
+    _, db3 = run(tmp_path, db, new)
+    assert metas(db3)["m_tpl"] == ("Neu: {document.name}", MESSAGE) and metas(db3)["m_own"][0] == "Eigener Betreff"
+    # Leer: zurück zum Standard von Documenso (Feld leer)
+    _, db4 = run(tmp_path, db3, dict(new, email_subject="", previous_subject="Neu: {document.name}"))
+    assert metas(db4)["m_tpl"][0] is None and db4["havora_email_defaults"]["subject"] == ""
+
+
+def test_email_defaults_untouched_with_old_config(tmp_path):
+    _, db = run(tmp_path, seed_meta(), dict(SPEC, email_subject=None, email_message=None))
+    assert metas(db) == metas(seed_meta()) and "havora_email_defaults" not in db and not db.get("sql")
