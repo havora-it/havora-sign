@@ -236,7 +236,7 @@ def test_quadlet_rules():
     q.read_string(text)
     c, s = q["Container"], q["Service"]
     # Herstellerimage per Digest, kein Spiegel und kein AutoUpdate (ADR 0024/0044)
-    assert c["Image"] == "docker.io/documenso/documenso@sha256:41a69062febc915d1508b87be8c5bbe72ecd3c49232ddcd983490f5f7832f053"
+    assert c["Image"] == "docker.io/documenso/documenso@sha256:0a3221a7075fd88f029bfb132c1bf863f70cc8b2c2302535b983b6b47eca52c2"
     assert "AutoUpdate" not in c
     assert c["PublishPort"].startswith("127.0.0.1:8236:")
     assert c["Notify"] == "healthy" and c["HealthOnFailure"] == "kill"

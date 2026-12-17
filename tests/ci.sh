@@ -11,8 +11,14 @@ DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
 	python3-yaml debhelper devscripts lintian fakeroot openssl poppler-utils nodejs postgresql >/dev/null
 cp -a "$src" /build && cd /build
 sh tests/lint.sh
-# Triggerfunktion gegen ein echtes PostgreSQL (Wegwerf-Cluster)
-pg_virtualenv python3 -m pytest -q -p no:cacheprovider tests
+# Triggerfunktion gegen ein echtes PostgreSQL: Wegwerf-Cluster nur über TCP
+# (Unix-Sockets sind im CI-Container nicht erlaubt), Anmeldung trust
+for pgbin in /usr/lib/postgresql/*/bin; do :; done
+install -d -o postgres -g postgres /tmp/pgtest
+su postgres -s /bin/sh -c "$pgbin/initdb -A trust -D /tmp/pgtest/data >/dev/null && \
+	$pgbin/pg_ctl -s -w -D /tmp/pgtest/data -l /tmp/pgtest/log -o \"-c listen_addresses=127.0.0.1 -p 5439 -c unix_socket_directories=''\" start"
+PGHOST=127.0.0.1 PGPORT=5439 PGUSER=postgres PGDATABASE=postgres python3 -m pytest -q -p no:cacheprovider tests
+su postgres -s /bin/sh -c "$pgbin/pg_ctl -s -D /tmp/pgtest/data stop"
 dpkg-buildpackage -us -uc -b >/dev/null
 lintian --fail-on error,warning ../havora-sign_*.deb
 # Nur havora-testing: das Feld muss im Binärpaket stehen (freehold-ci publish)
