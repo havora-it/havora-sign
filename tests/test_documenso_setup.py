@@ -426,3 +426,63 @@ def test_email_defaults_in_templates_and_drafts(tmp_path):
 def test_email_defaults_untouched_with_old_config(tmp_path):
     _, db = run(tmp_path, seed_meta(), dict(SPEC, email_subject=None, email_message=None))
     assert metas(db) == metas(seed_meta()) and "havora_email_defaults" not in db and not db.get("sql")
+
+
+def test_email_defaults_probe_ok(tmp_path):
+    spec = dict(SPEC, email_subject=SUBJECT, email_message=MESSAGE, previous_subject=None, previous_message=None)
+    result, db = run(tmp_path, seed_meta(), spec)
+    assert result["email_defaults"] == {"trigger": True, "probe": "ok", "error": None}
+    # Abgeschalteter Trigger wird wieder eingeschaltet
+    result2, db2 = run(tmp_path, dict(db, trigger_enabled="D"), spec)
+    assert "email_default:trigger_enabled" in result2["changed"] and result2["email_defaults"]["probe"] == "ok"
+
+
+def test_email_defaults_probe_reports_broken_trigger(tmp_path):
+    spec = dict(SPEC, email_subject=SUBJECT, email_message=MESSAGE, previous_subject=None, previous_message=None)
+    _, db = run(tmp_path, seed_meta(), spec)
+    result, _ = run(tmp_path, dict(db, trigger_broken=True), spec)
+    assert result["email_defaults"]["probe"].startswith("greift nicht")
+
+
+def test_email_defaults_error_does_not_stop_setup(tmp_path):
+    """Scheitert der Trigger (z. B. "DocumentMeta" umbenannt), läuft die übrige Einrichtung weiter."""
+    spec = dict(SPEC, email_subject=SUBJECT, email_message=MESSAGE, previous_subject=None, previous_message=None)
+    db = dict(seed_meta(), sql_error="CREATE OR REPLACE FUNCTION")
+    result, after = run(tmp_path, db, spec)
+    assert result["email_defaults"]["trigger"] is False and "gescheitert" in result["email_defaults"]["error"]
+    assert result["team"] and metas(after)["m_tpl"] == (SUBJECT, MESSAGE)
+
+
+def _trigger_sql():
+    """SQL der Triggerfunktion aus documenso_setup.mjs (Konstante EMAIL_DEFAULTS_FUNCTION)."""
+    text = SCRIPT.read_text()
+    start = text.index("const EMAIL_DEFAULTS_FUNCTION = `") + len("const EMAIL_DEFAULTS_FUNCTION = `")
+    return text[start:text.index("`;", start)]
+
+
+@pytest.mark.skipif(not os.environ.get("PGHOST") or not shutil.which("psql"),
+                    reason="nur mit PostgreSQL (tests/ci.sh: pg_virtualenv)")
+def test_email_defaults_trigger_in_postgres():
+    """Echte Triggerfunktion: füllt leere Felder; fehlende Spalte oder Tabelle verhindert nie das Einfügen."""
+    def psql(sql):
+        done = subprocess.run(["psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1"], input=sql,
+                              capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    psql('DROP TABLE IF EXISTS "DocumentMeta", havora_email_defaults; '
+         'CREATE TABLE "DocumentMeta" (id text PRIMARY KEY, subject text, message text, language text DEFAULT \'de\');'
+         'CREATE TABLE havora_email_defaults (key text PRIMARY KEY, value text NOT NULL);'
+         "INSERT INTO havora_email_defaults VALUES ('subject', 'Bitte unterschreiben Sie'), ('message', '');")
+    psql(_trigger_sql() + ";\n" + 'CREATE TRIGGER havora_email_defaults BEFORE INSERT ON "DocumentMeta" '
+         "FOR EACH ROW EXECUTE FUNCTION havora_email_defaults_fill();")
+    assert psql("""INSERT INTO "DocumentMeta" (id) VALUES ('a') RETURNING coalesce(subject, '-') || '|' || coalesce(message, '-');""") \
+        == "Bitte unterschreiben Sie|-"
+    assert psql("""INSERT INTO "DocumentMeta" (id, subject) VALUES ('b', 'Eigen') RETURNING subject;""") == "Eigen"
+    # Tabelle der Standards fehlt: Dokument wird trotzdem angelegt
+    psql("DROP TABLE havora_email_defaults;")
+    assert psql("""INSERT INTO "DocumentMeta" (id) VALUES ('c') RETURNING coalesce(subject, '-');""") == "-"
+    # Upstream benennt die Spalte um: Dokument wird trotzdem angelegt
+    psql('ALTER TABLE "DocumentMeta" RENAME COLUMN subject TO email_subject;')
+    assert psql("""INSERT INTO "DocumentMeta" (id) VALUES ('d') RETURNING id;""") == "d"
+    psql('DROP TABLE "DocumentMeta";')

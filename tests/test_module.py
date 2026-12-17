@@ -1416,3 +1416,21 @@ def test_setup_passes_email_defaults_and_remembers(tmp_path):
     assert spec["previous_subject"] is None
     done, spec, _ = run_setup(tmp_path)
     assert spec["previous_subject"] == spec["email_subject"] and spec["previous_message"] == spec["email_message"]
+
+
+def test_status_email_defaults_problem():
+    """havora status warnt, wenn der Trigger für den Standardbetreff fehlt oder nicht greift."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("sign_status", str(MODULE / "bin/status"))
+    spec = importlib.util.spec_from_loader("sign_status", loader)
+    status = importlib.util.module_from_spec(spec)
+    loader.exec_module(status)
+    check = status.email_defaults_problem
+    assert check({}) is None and check({"documenso": {}}) is None
+    assert check({"documenso": {"email_defaults": {"trigger": True, "probe": "ok", "error": None}}}) is None
+    assert check({"documenso": {"email_defaults": {"trigger": True, "probe": "leer", "error": None}}}) is None
+    assert "fehlt" in check({"documenso": {"email_defaults": {"trigger": False, "probe": None, "error": None}}})
+    assert "greift nicht" in check({"documenso": {"email_defaults": {"trigger": True,
+                                                                     "probe": "greift nicht (Betreff null)"}}})
+    assert "nicht eingerichtet: kaputt" in check({"documenso": {"email_defaults": {"trigger": False, "error": "kaputt"}}})

@@ -305,42 +305,106 @@ if (branding) {
   }
 }
 
+// Funktion des Triggers havora_email_defaults (BEFORE INSERT auf
+// "DocumentMeta"). Darf das Anlegen eines Dokuments nie verhindern: Fehlt
+// nach einem Update von Documenso eine Spalte (subject, message) oder die
+// Tabelle havora_email_defaults, tut sie nichts; jeder andere Fehler wird
+// als WARNING ins Log von PostgreSQL geschrieben und die Zeile unverändert
+// eingefügt. Ob der Trigger greift, prüft emailDefaultsTrigger() mit einer
+// Probe (Status in havora status).
+const EMAIL_DEFAULTS_FUNCTION = `CREATE OR REPLACE FUNCTION havora_email_defaults_fill() RETURNS trigger
+LANGUAGE plpgsql AS $f$
+DECLARE
+  d text;
+  r jsonb;
+  subj text;
+  msg text;
+BEGIN
+  BEGIN
+    r := to_jsonb(NEW);
+    IF NOT (r ? 'subject' AND r ? 'message') THEN RETURN NEW; END IF;
+    IF to_regclass('havora_email_defaults') IS NULL THEN RETURN NEW; END IF;
+    subj := r->>'subject';
+    msg := r->>'message';
+    IF coalesce(subj, '') = '' THEN
+      SELECT value INTO d FROM havora_email_defaults WHERE key = 'subject';
+      IF coalesce(d, '') <> '' THEN subj := d; END IF;
+    END IF;
+    IF coalesce(msg, '') = '' THEN
+      SELECT value INTO d FROM havora_email_defaults WHERE key = 'message';
+      IF coalesce(d, '') <> '' THEN msg := d; END IF;
+    END IF;
+    NEW.subject := subj;
+    NEW.message := msg;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'havora_email_defaults: % (Dokument ohne Standardbetreff angelegt)', SQLERRM;
+  END;
+  RETURN NEW;
+END
+$f$`;
+
+// Probe-Kennung für die Prüfung des Triggers (Zeile wird nie festgeschrieben)
+class ProbeDone extends Error {
+  constructor(row) { super('probe'); this.row = row; }
+}
+
+async function emailDefaultsTrigger(wanted) {
+  const out = { trigger: false, probe: null, error: null };
+  try {
+    await prisma.$executeRawUnsafe('CREATE TABLE IF NOT EXISTS havora_email_defaults (key text PRIMARY KEY, value text NOT NULL)');
+    const stored = Object.fromEntries((await prisma.$queryRawUnsafe('SELECT key, value FROM havora_email_defaults'))
+      .map(r => [r.key, r.value]));
+    for (const key of ['subject', 'message']) {
+      if (wanted[key] == null || stored[key] === wanted[key]) continue;
+      await prisma.$executeRawUnsafe('INSERT INTO havora_email_defaults (key, value) VALUES ($1, $2) '
+        + 'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', key, wanted[key]);
+      stored[key] = wanted[key];
+      result.changed.push(`email_default:${key}`);
+    }
+    await prisma.$executeRawUnsafe(EMAIL_DEFAULTS_FUNCTION);
+    const trigger = await prisma.$queryRawUnsafe(
+      `SELECT tgenabled FROM pg_trigger WHERE tgname = 'havora_email_defaults' AND tgrelid = '"DocumentMeta"'::regclass`);
+    if (!trigger.length) {
+      await prisma.$executeRawUnsafe('CREATE TRIGGER havora_email_defaults BEFORE INSERT ON "DocumentMeta" '
+        + 'FOR EACH ROW EXECUTE FUNCTION havora_email_defaults_fill()');
+      result.changed.push('email_default:trigger');
+    } else if (trigger[0].tgenabled === 'D') {
+      await prisma.$executeRawUnsafe('ALTER TABLE "DocumentMeta" ENABLE TRIGGER havora_email_defaults');
+      result.changed.push('email_default:trigger_enabled');
+    }
+    out.trigger = true;
+    // Probe: eine Zeile ohne Betreff und Text einfügen, Ergebnis lesen,
+    // Transaktion zurückrollen. Erwartet: die Standards aus der Tabelle
+    const expect = { subject: stored.subject || null, message: stored.message || null };
+    if (expect.subject || expect.message) {
+      try {
+        await prisma.$transaction(async (tx) => {
+          const rows = await tx.$queryRawUnsafe(
+            `INSERT INTO "DocumentMeta" (id) VALUES ('havora-probe-' || md5(random()::text)) RETURNING subject, message`);
+          throw new ProbeDone(rows[0] || {});
+        });
+      } catch (err) {
+        if (!(err instanceof ProbeDone)) throw err;
+        const got = { subject: err.row.subject || null, message: err.row.message || null };
+        out.probe = got.subject === expect.subject && got.message === expect.message ? 'ok'
+          : `greift nicht (Betreff ${JSON.stringify(got.subject)})`;
+      }
+    } else {
+      out.probe = 'leer';
+    }
+  } catch (err) {
+    out.error = String(err?.message || err).split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 300) || 'Fehler';
+  }
+  return out;
+}
+
 // 8. Standardbetreff und -text (siehe Kopf)
 const wanted = { subject: spec.email_subject, message: spec.email_message };
 const previous = { subject: spec.previous_subject, message: spec.previous_message };
 if (wanted.subject != null || wanted.message != null) {
-  // a) Tabelle und Trigger für neue Umschläge
-  await prisma.$executeRawUnsafe('CREATE TABLE IF NOT EXISTS havora_email_defaults (key text PRIMARY KEY, value text NOT NULL)');
-  const stored = Object.fromEntries((await prisma.$queryRawUnsafe('SELECT key, value FROM havora_email_defaults'))
-    .map(r => [r.key, r.value]));
-  for (const key of ['subject', 'message']) {
-    if (wanted[key] == null || stored[key] === wanted[key]) continue;
-    await prisma.$executeRawUnsafe('INSERT INTO havora_email_defaults (key, value) VALUES ($1, $2) '
-      + 'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', key, wanted[key]);
-    result.changed.push(`email_default:${key}`);
-  }
-  await prisma.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION havora_email_defaults_fill() RETURNS trigger
-LANGUAGE plpgsql AS $f$
-DECLARE d text;
-BEGIN
-  IF coalesce(NEW.subject, '') = '' THEN
-    SELECT value INTO d FROM havora_email_defaults WHERE key = 'subject';
-    IF coalesce(d, '') <> '' THEN NEW.subject := d; END IF;
-  END IF;
-  IF coalesce(NEW.message, '') = '' THEN
-    SELECT value INTO d FROM havora_email_defaults WHERE key = 'message';
-    IF coalesce(d, '') <> '' THEN NEW.message := d; END IF;
-  END IF;
-  RETURN NEW;
-END
-$f$`);
-  const trigger = await prisma.$queryRawUnsafe(
-    `SELECT 1 FROM pg_trigger WHERE tgname = 'havora_email_defaults' AND tgrelid = '"DocumentMeta"'::regclass`);
-  if (!trigger.length) {
-    await prisma.$executeRawUnsafe('CREATE TRIGGER havora_email_defaults BEFORE INSERT ON "DocumentMeta" '
-      + 'FOR EACH ROW EXECUTE FUNCTION havora_email_defaults_fill()');
-    result.changed.push('email_default:trigger');
-  }
+  // a) Tabelle und Trigger für neue Umschläge. Fehler hier halten die
+  //    übrige Einrichtung nicht auf (result.email_defaults.error)
+  result.email_defaults = await emailDefaultsTrigger(wanted);
   // b) bestehende Vorlagen und Entwürfe
   for (const { team: t } of covered) {
     const envs = await prisma.envelope.findMany({ where: { teamId: t.id, deletedAt: null },

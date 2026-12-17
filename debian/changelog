@@ -1,3 +1,27 @@
+havora-sign (0.8.0) unstable; urgency=medium
+
+  * Documenso 2.23.1 (vorher 2.21.1, freehold-images#96): Digest
+    sha256:0a3221a7…52c2 (amd64 + arm64). Sieben Migrationen (u. a.
+    Inhaltsfelder, Admin-Regeln, E-Mail-Adressen klein, Webhook-Version);
+    genutzte Server-Funktionen, Branding-Felder, Job
+    internal.seal-document und NEXT_PRIVATE_SIGNING_TIMESTAMP_AUTHORITY
+    unverändert.
+  * Sie-Form überall (Entscheidung Thorsten 2026-12-17): eigene Fassung des
+    deutschen Katalogs aus i18n/de-sie.po (96 Texte: Einladung,
+    Erinnerung, Abschluss, Signierseite, übrige Oberfläche), nur lesend
+    über die Katalogdateien des unveränderten Images gelegt
+    (tools/build-sie-catalogs, module/documenso-i18n).
+  * Trigger für den Standardbetreff abgesichert: Fehlt nach einem Update
+    die Spalte subject/message oder die Tabelle havora_email_defaults, tut
+    er nichts; jeder andere Fehler wird zur Warnung im Log von PostgreSQL,
+    das Dokument wird immer angelegt. Ein abgeschalteter Trigger wird
+    wieder eingeschaltet. Die Einrichtung prüft mit einer Probe (zurück-
+    gerollte Transaktion), ob er greift; havora status warnt, wenn er fehlt
+    oder nicht greift. Fehler beim Trigger halten die übrige Einrichtung
+    nicht mehr auf. Test gegen ein echtes PostgreSQL in der CI.
+
+ -- Thorsten Spille <thorsten@spille-it.de>  Thu, 17 Dec 2026 15:30:00 +0100
+
 havora-sign (0.7.0) unstable; urgency=medium
 
   * Signiermails in Sie-Form: Das gemeinsame Team (havora-vertraege) heißt

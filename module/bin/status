@@ -6,7 +6,8 @@ Zeilen im Format des Checkmk-Local-Checks ohne Präfix:
 
 1. Elektronische Unterschrift: Container aktiv, /api/health über
    127.0.0.1:8236 (Datenbank, Zertifikat), Siegel gültig und nicht kurz vor
-   Ablauf, Einrichtung ohne Fehler.
+   Ablauf, Einrichtung ohne Fehler, Standardbetreff (Trigger
+   havora_email_defaults vorhanden und greift, Probe von bin/setup).
 2. Unterschrift Versiegelung (aus dem Zustand von bin/setup, alle 15 min):
    CRIT, wenn Umschläge alle Unterschriften haben, aber seit über 30 min
    nicht versiegelt sind, oder Jobs internal.seal-document in den letzten
@@ -71,6 +72,22 @@ def setup_state():
         return None
 
 
+def email_defaults_problem(setup):
+    """Standardbetreff (Trigger havora_email_defaults): Text, wenn er fehlt oder nicht greift, sonst None."""
+    d = (setup.get("documenso") or {}).get("email_defaults")
+    if not d:
+        return None
+    hint = ("neue Dokumente bekommen den Betreff von Documenso (Du-Form) statt des Standards "
+            "(sign.email_subject); Dokumente lassen sich weiter anlegen")
+    if d.get("error"):
+        return f"Standardbetreff nicht eingerichtet: {d['error']}; {hint}"
+    if not d.get("trigger"):
+        return f"Standardbetreff: Trigger havora_email_defaults fehlt; {hint}"
+    if d.get("probe") not in (None, "ok", "leer"):
+        return f"Standardbetreff: Trigger {d['probe']}; {hint}"
+    return None
+
+
 def documenso():
     name = "Elektronische Unterschrift"
     state = unit_state()
@@ -90,6 +107,9 @@ def documenso():
         return line(CRIT if left < 3 else WARN, name, f"Siegel läuft in {left} Tagen ab ({seal.get('subject')})")
     if setup.get("errors"):
         return line(WARN, name, "Einrichtung: " + "; ".join(setup["errors"])[:300])
+    defaults = email_defaults_problem(setup)
+    if defaults:
+        return line(WARN, name, defaults)
     if health.get("status") == "warning":
         return line(WARN, name, f"läuft mit Warnung ({json.dumps(health.get('checks'))[:200]})")
     line(OK, name, f"läuft, Siegel „{seal.get('subject')}“ bis {seal['not_after'][:10]} ({seal.get('mode')}); "

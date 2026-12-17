@@ -1,0 +1,15 @@
+{
+  "po_sha256": "51407eaf6dd9a395b547c90a9eda4023254195e2e24316132b90cf836c4d20fc",
+  "catalog_sha256": "49fbf438e261bd776f0673dac0e4464b93c9bf112e1308aa80549a974e3850fa",
+  "changed": 96,
+  "files": {
+    "web-de-sie.js": [
+      "app/apps/remix/build/server/hono/packages/lib/translations/de/web.mjs",
+      "app/apps/remix/build/server/assets/web-CgdIDjJO.js",
+      "app/apps/remix/build/server/assets/web-DmYOJ2Rq.js",
+      "app/apps/remix/build/client/assets/web-B9Nateix.js",
+      "app/apps/remix/build/client/assets/web-CON5ATE7.js"
+    ]
+  },
+  "image": "docker.io/documenso/documenso@sha256:0a3221a7075fd88f029bfb132c1bf863f70cc8b2c2302535b983b6b47eca52c2"
+}
