@@ -1,0 +1,396 @@
+# Documenso (de): Du-Formen in Sie-Form (havora-sign).
+# Entscheidung Thorsten 2026-12-17: Documenso spricht Empfänger immer mit
+# „Sie“ an (Einladung, Erinnerung, Abschluss, Signierseite und übrige
+# Oberfläche). Quelle: packages/lib/translations/de/web.po von
+# github.com/documenso/documenso (AGPL-3.0), Stand v2.23.1; je Eintrag
+# „#. alt:“ = bisheriger deutscher Text (tools/sie-catalogs.mjs prüft ihn).
+# Erzeugen: tools/build-sie-catalogs (siehe README).
+# SPDX-License-Identifier: AGPL-3.0-or-later
+msgid ""
+msgstr ""
+"Language: de\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#. alt: "(Du)"
+msgid "(You)"
+msgstr "(Sie)"
+
+#. alt: "{0, plural, one {Du bist dabei, das ausgewählte Dokument zu löschen.} other {Du bist dabei, # Dokumente zu löschen.}}"
+msgid "{0, plural, one {You are about to delete the selected document.} other {You are about to delete # documents.}}"
+msgstr "{0, plural, one {Sie sind dabei, das ausgewählte Dokument zu löschen.} other {Sie sind dabei, # Dokumente zu löschen.}}"
+
+#. alt: "{0, plural, one {Du bist dabei, die ausgewählte Vorlage zu löschen.} other {Du bist dabei, # Vorlagen zu löschen.}}"
+msgid "{0, plural, one {You are about to delete the selected template.} other {You are about to delete # templates.}}"
+msgstr "{0, plural, one {Sie sind dabei, die ausgewählte Vorlage zu löschen.} other {Sie sind dabei, # Vorlagen zu löschen.}}"
+
+#. alt: "{0} hat dich eingeladen, ein Dokument zu {recipientActionVerb}"
+msgid "{0} invited you to {recipientActionVerb} a document"
+msgstr "{0} hat Sie eingeladen, ein Dokument zu {recipientActionVerb}"
+
+#. alt: "{inviterName} hat das Dokument {documentName} storniert, du musst es nicht mehr unterzeichnen."
+msgid "{inviterName} has cancelled the document {documentName}, you don't need to sign it anymore."
+msgstr "{inviterName} hat das Dokument {documentName} storniert, Sie müssen es nicht mehr unterzeichnen."
+
+#. alt: "{inviterName} hat dich eingeladen, zu {0}<0/>\"{documentName}\""
+msgid "{inviterName} has invited you to {0}<0/>\"{documentName}\""
+msgstr "{inviterName} hat Sie eingeladen, dieses Dokument zu {0}:<0/>\"{documentName}\""
+
+#. alt: "{inviterName} hat dich eingeladen, zu {action} {documentName}"
+msgid "{inviterName} has invited you to {action} {documentName}"
+msgstr "{inviterName} hat Sie eingeladen, das Dokument {documentName} zu {action}"
+
+#. alt: "{inviterName} hat dich aus dem Dokument {documentName} entfernt."
+msgid "{inviterName} has removed you from the document {documentName}."
+msgstr "{inviterName} hat Sie aus dem Dokument {documentName} entfernt."
+
+#. alt: "{inviterName} hat dich aus dem Dokument<0/>\"{documentName}\" entfernt"
+msgid "{inviterName} has removed you from the document<0/>\"{documentName}\""
+msgstr "{inviterName} hat Sie aus dem Dokument<0/>\"{documentName}\" entfernt"
+
+#. alt: "{inviterName} im Namen von \"{teamName}\" hat dich eingeladen, zu {0}<0/>\"{documentName}\""
+msgid "{inviterName} on behalf of \"{teamName}\" has invited you to {0}<0/>\"{documentName}\""
+msgstr "{inviterName} im Namen von \"{teamName}\" hat Sie eingeladen, dieses Dokument zu {0}:<0/>\"{documentName}\""
+
+#. alt: "{teamName} hat dich eingeladen, zu {0}<0/>\"{documentName}\""
+msgid "{teamName} has invited you to {0}<0/>\"{documentName}\""
+msgstr "{teamName} hat Sie eingeladen, dieses Dokument zu {0}:<0/>\"{documentName}\""
+
+#. alt: "Eine Bestätigungs-E-Mail wurde gesendet, und sie sollte in Kürze in deinem Posteingang ankommen."
+msgid "A confirmation email has been sent, and it should arrive in your inbox shortly."
+msgstr "Eine Bestätigungs-E-Mail wurde gesendet und sollte in Kürze in Ihrem Posteingang ankommen."
+
+#. alt: "Ein Dokument wurde von deiner direkten Vorlage erstellt, das erfordert, dass du {recipientActionVerb}."
+msgid "A document was created by your direct template that requires you to {recipientActionVerb} it."
+msgstr "Ein Dokument wurde von Ihrer direkten Vorlage erstellt, das erfordert, dass Sie {recipientActionVerb}."
+
+#. alt: "Eine E-Mail zum Zurücksetzen des Passworts wurde gesendet, wenn du ein Konto hast, solltest du sie in Kürze in deinem Posteingang sehen."
+msgid "A password reset email has been sent, if you have an account you should see it in your inbox shortly."
+msgstr "Eine E-Mail zum Zurücksetzen des Passworts wurde gesendet. Wenn Sie ein Konto haben, sollten Sie sie in Kürze in Ihrem Posteingang sehen."
+
+#. alt: "Ein Geheimnis, das an deine URL gesendet wird, damit du überprüfen kannst, dass die Anfrage von Documenso gesendet wurde."
+msgid "A secret that will be sent to your URL so you can verify that the request has been sent by Documenso."
+msgstr "Ein Geheimnis, das an Ihre URL gesendet wird, damit Sie überprüfen können, dass die Anfrage von Documenso gesendet wurde."
+
+#. alt: "Ein Team, dem du angehörtest, wurde gelöscht"
+msgid "A team you were a part of has been deleted"
+msgstr "Ein Team, dem Sie angehörten, wurde gelöscht"
+
+#. alt: "Eine eindeutige URL, um auf dein Profil zuzugreifen"
+msgid "A unique URL to access your profile"
+msgstr "Eine eindeutige URL, um auf Ihr Profil zuzugreifen"
+
+#. alt: "Eine eindeutige URL, um dein Team zu identifizieren"
+msgid "A unique URL to identify your team"
+msgstr "Eine eindeutige URL, um Ihr Team zu identifizieren"
+
+#. alt: "Füge Empfänger zu deinem Dokument hinzu"
+msgid "Add recipients to your document"
+msgstr "Fügen Sie Ihrem Dokument Empfänger hinzu"
+
+#. alt: "Hast du bereits ein Konto? <0>Stattdessen anmelden</0>"
+msgid "Already have an account? <0>Sign in instead</0>"
+msgstr "Haben Sie bereits ein Konto? <0>Stattdessen anmelden</0>"
+
+#. alt: "Ein Administrator hat dein Dokument \"{documentName}\" gelöscht."
+msgid "An admin has deleted your document \"{documentName}\"."
+msgstr "Ein Administrator hat Ihr Dokument \"{documentName}\" gelöscht."
+
+#. alt: "Ein Fehler ist aufgetreten, während dein Profil aktualisiert wurde."
+msgid "An error occurred while updating your profile."
+msgstr "Ein Fehler ist aufgetreten, während Ihr Profil aktualisiert wurde."
+
+#. alt: "Ein Fehler ist aufgetreten, während dein Dokument hochgeladen wurde."
+msgid "An error occurred while uploading your document."
+msgstr "Ein Fehler ist aufgetreten, während Ihr Dokument hochgeladen wurde."
+
+#. alt: "Bist du dir sicher, dass du dieses Team löschen möchtest?"
+msgid "Are you sure you wish to delete this team?"
+msgstr "Sind Sie sicher, dass Sie dieses Team löschen möchten?"
+
+#. alt: "Bist du dir sicher?"
+msgid "Are you sure?"
+msgstr "Sind Sie sicher?"
+
+#. alt: "Bitte bestätige vor dem Start deine E-Mail-Adresse, indem du auf den Button unten klickst:"
+msgid "Before you get started, please confirm your email address by clicking the button below:"
+msgstr "Bitte bestätigen Sie vor dem Start Ihre E-Mail-Adresse, indem Sie auf den Button unten klicken:"
+
+#. alt: "Fahre fort, indem du das Dokument genehmigst."
+msgid "Continue by approving the document."
+msgstr "Fahren Sie fort, indem Sie das Dokument genehmigen."
+
+#. alt: "Fahre fort, indem du das Dokument herunterlädst."
+msgid "Continue by downloading the document."
+msgstr "Fahren Sie fort, indem Sie das Dokument herunterladen."
+
+#. alt: "Fahre fort, indem du das Dokument signierst."
+msgid "Continue by signing the document."
+msgstr "Fahren Sie fort, indem Sie das Dokument signieren."
+
+#. alt: "Fahre fort, indem du das Dokument ansiehst."
+msgid "Continue by viewing the document."
+msgstr "Fahren Sie fort, indem Sie das Dokument ansehen."
+
+#. alt: "Erstelle ein <0>kostenfreies Konto</0>, um jederzeit auf deine unterzeichneten Dokumente zuzugreifen."
+msgid "Create a <0>free account</0> to access your signed documents at any time."
+msgstr "Erstellen Sie ein <0>kostenfreies Konto</0>, um jederzeit auf Ihre unterzeichneten Dokumente zuzugreifen."
+
+#. alt: "Du hast keine Passwortänderung angefordert? Wir helfen dir, dein Konto zu sichern, kontaktiere uns einfach <0>hier</0>."
+msgid "Didn't request a password change? We are here to help you secure your account, just <0>contact us</0>."
+msgstr "Sie haben keine Passwortänderung angefordert? Wir helfen Ihnen, Ihr Konto zu sichern, kontaktieren Sie uns einfach <0>hier</0>."
+
+#. alt: "Hast du dein Passwort vergessen?"
+msgid "Forgot your password?"
+msgstr "Haben Sie Ihr Passwort vergessen?"
+
+#. alt: "Hier kannst du die Branding-Einstellungen für dein Team festlegen."
+msgid "Here you can set branding preferences for your team."
+msgstr "Hier können Sie die Branding-Einstellungen für Ihr Team festlegen."
+
+#. alt: "Es ist derzeit nicht deine Reihe zu unterschreiben. Du erhältst eine E-Mail mit Anweisungen, sobald es deine Reihe ist, das Dokument zu unterschreiben."
+msgid "It's currently not your turn to sign. You will receive an email with instructions once it's your turn to sign the document."
+msgstr "Sie sind derzeit nicht an der Reihe zu unterschreiben. Sie erhalten eine E-Mail mit Anweisungen, sobald Sie an der Reihe sind, das Dokument zu unterschreiben."
+
+#. alt: "Nachdem du deine DNS-Einträge aktualisiert hast, kann es bis zu 48 Stunden dauern, bis sie verbreitet sind. Sobald die DNS-Propagation abgeschlossen ist, musst du zurückkehren und die Schaltfläche \"Domains synchronisieren\" drücken."
+msgid "Once you update your DNS records, it may take up to 48 hours for it to be propogated. Once the DNS propagation is complete you will need to come back and press the \"Sync\" domains button."
+msgstr "Nachdem Sie Ihre DNS-Einträge aktualisiert haben, kann es bis zu 48 Stunden dauern, bis sie verbreitet sind. Sobald die DNS-Propagation abgeschlossen ist, müssen Sie zurückkehren und die Schaltfläche \"Domains synchronisieren\" drücken."
+
+#. alt: "Organisiere deine Dokumente"
+msgid "Organise your documents"
+msgstr "Organisieren Sie Ihre Dokumente"
+
+#. alt: "Organisiere deine Vorlagen"
+msgid "Organise your templates"
+msgstr "Organisieren Sie Ihre Vorlagen"
+
+#. alt: "Bitte {0} dein Dokument<0/>\"{documentName}\""
+msgid "Please {0} your document<0/>\"{documentName}\""
+msgstr "Bitte {0} Sie Ihr Dokument<0/>\"{documentName}\""
+
+#. alt: "Bitte {action} dein Dokument {documentName}"
+msgid "Please {action} your document {documentName}"
+msgstr "Bitte {action} Sie Ihr Dokument {documentName}"
+
+#. alt: "Bitte {recipientActionVerb} dieses Dokument, das von deiner direkten Vorlage erstellt wurde"
+msgid "Please {recipientActionVerb} this document created by your direct template"
+msgstr "Bitte {recipientActionVerb} Sie dieses Dokument, das von Ihrer direkten Vorlage erstellt wurde"
+
+#. alt: "Bitte {recipientActionVerb} dein Dokument"
+msgid "Please {recipientActionVerb} your document"
+msgstr "Bitte {recipientActionVerb} Sie Ihr Dokument"
+
+#. alt: "Bitte überprüfe deine E-Mail auf Updates."
+msgid "Please check your email for updates."
+msgstr "Bitte prüfen Sie Ihre E-Mails auf Neuigkeiten."
+
+#. alt: "Bitte bestätige deine E-Mail"
+msgid "Please confirm your email"
+msgstr "Bitte bestätigen Sie Ihre E-Mail"
+
+#. alt: "Bitte bestätige deine E-Mail-Adresse"
+msgid "Please confirm your email address"
+msgstr "Bitte bestätigen Sie Ihre E-Mail-Adresse"
+
+#. alt: "Bitte kontaktiere den Support unter {SUPPORT_EMAIL}, und wir werden dein Konto überprüfen."
+msgid "Please contact support at {SUPPORT_EMAIL} and we will review your account."
+msgstr "Bitte kontaktieren Sie den Support unter {SUPPORT_EMAIL}, und wir werden Ihr Konto überprüfen."
+
+#. alt: "Bitte gib eine Zahl ein"
+msgid "Please enter a number"
+msgstr "Bitte geben Sie eine Zahl ein"
+
+#. alt: "Bitte gib einen Wert ein"
+msgid "Please enter a value"
+msgstr "Bitte geben Sie einen Wert ein"
+
+#. alt: "Bitte gib deine E-Mail-Adresse ein"
+msgid "Please enter your email address"
+msgstr "Bitte geben Sie Ihre E-Mail-Adresse ein"
+
+#. alt: "Bitte gib deinen vollständigen Namen ein"
+msgid "Please enter your full name"
+msgstr "Bitte geben Sie Ihren vollständigen Namen ein"
+
+#. alt: "Erinnerung: {0} hat dich eingeladen, ein Dokument zu {recipientActionVerb}"
+msgid "Reminder: {0} invited you to {recipientActionVerb} a document"
+msgstr "Erinnerung: {0} hat Sie eingeladen, ein Dokument zu {recipientActionVerb}"
+
+#. alt: "Erinnerung: Bitte {0} dein Dokument<0/>\"{documentName}\""
+msgid "Reminder: Please {0} your document<0/>\"{documentName}\""
+msgstr "Erinnerung: Bitte {0} Sie Ihr Dokument<0/>\"{documentName}\""
+
+#. alt: "Erinnerung: Bitte {recipientActionVerb} dein Dokument"
+msgid "Reminder: Please {recipientActionVerb} your document"
+msgstr "Erinnerung: Bitte {recipientActionVerb} Sie Ihr Dokument"
+
+#. alt: "Lege dein Passwort für Documenso fest"
+msgid "Set your password for Documenso"
+msgstr "Legen Sie Ihr Passwort für Documenso fest"
+
+#. alt: "Etwas ist schiefgelaufen. Bitte versuche es erneut."
+msgid "Something went wrong. Please try again."
+msgstr "Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut."
+
+#. alt: "Vorlage ist von Deinem öffentlichen Profil entfernt worden."
+msgid "Template has been removed from your public profile."
+msgstr "Vorlage ist von Ihrem öffentlichen Profil entfernt worden."
+
+#. alt: "Das ist in Ordnung, das passiert! Klicke auf den Button unten, um dein Passwort zurückzusetzen."
+msgid "That's okay, it happens! Click the button below to reset your password."
+msgstr "Das ist in Ordnung, das passiert! Klicken Sie auf den Button unten, um Ihr Passwort zurückzusetzen."
+
+#. alt: "Dieses Dokument kann nicht wiederhergestellt werden. Wenn du den Grund für zukünftige Dokumente anfechten möchtest, kontaktiere bitte den Support."
+msgid "This document can not be recovered, if you would like to dispute the reason for future documents please contact support."
+msgstr "Dieses Dokument kann nicht wiederhergestellt werden. Wenn Sie den Grund für zukünftige Dokumente anfechten möchten, kontaktieren Sie bitte den Support."
+
+#. alt: "Dieses Dokument konnte derzeit nicht heruntergeladen werden. Bitte versuche es erneut."
+msgid "This document could not be downloaded at this time. Please try again."
+msgstr "Dieses Dokument konnte derzeit nicht heruntergeladen werden. Bitte versuchen Sie es erneut."
+
+#. alt: "Dieses Dokument konnte derzeit nicht dupliziert werden. Bitte versuche es erneut."
+msgid "This document could not be duplicated at this time. Please try again."
+msgstr "Dieses Dokument konnte derzeit nicht dupliziert werden. Bitte versuchen Sie es erneut."
+
+#. alt: "Um Mitglieder zu diesem Team hinzuzufügen, müssen sie zunächst in die Organisation eingeladen werden. Nur Administratoren und Manager der Organisation können neue Mitglieder einladen – bitte wende dich an eine dieser Personen, damit sie in deinem Namen Mitglieder einlädt."
+msgid "To add members to this team, they must first be invited to the organisation. Only organisation admins and managers can invite new members — please contact one of them to invite members on your behalf."
+msgstr "Um Mitglieder zu diesem Team hinzuzufügen, müssen sie zunächst in die Organisation eingeladen werden. Nur Administratoren und Manager der Organisation können neue Mitglieder einladen – bitte wenden Sie sich an eine dieser Personen, damit sie in Ihrem Namen Mitglieder einlädt."
+
+#. alt: "Um zu beginnen, lege bitte dein Passwort fest, indem du auf den Button unten klickst:"
+msgid "To get started, please set your password by clicking the button below:"
+msgstr "Um zu beginnen, legen Sie bitte Ihr Passwort fest, indem Sie auf den Button unten klicken:"
+
+#. alt: "Direkter Zugriff auf die Vorlage kann nicht erstellt werden. Bitte versuche es später noch einmal."
+msgid "Unable to create direct template access. Please try again later."
+msgstr "Direkter Zugriff auf die Vorlage kann nicht erstellt werden. Bitte versuchen Sie es später noch einmal."
+
+#. alt: "Warten auf deine Reihe"
+msgid "Waiting for Your Turn"
+msgstr "Warten, bis Sie an der Reihe sind"
+
+#. alt: "Möchtest du schicke Signatur-Links wie diesen versenden? <0>Sieh dir Documenso an</0>."
+msgid "Want to send slick signing links like this one? <0>Check out Documenso</0>."
+msgstr "Möchten Sie Signatur-Links wie diesen versenden? <0>Sehen Sie sich Documenso an</0>."
+
+#. alt: "Dieses Mitglied konnte nicht entfernt werden. Bitte versuche es später erneut."
+msgid "We couldn't remove this member. Please try again later."
+msgstr "Dieses Mitglied konnte nicht entfernt werden. Bitte versuchen Sie es später erneut."
+
+#. alt: "Beim Versuch, diese Organisation zu löschen, ist ein Fehler aufgetreten. Bitte versuche es später noch einmal."
+msgid "We encountered an error while attempting to delete this organisation. Please try again later."
+msgstr "Beim Versuch, diese Organisation zu löschen, ist ein Fehler aufgetreten. Bitte versuchen Sie es später noch einmal."
+
+#. alt: "Beim Erstellen des Benutzers ist ein Fehler aufgetreten. Bitte versuche es später erneut."
+msgid "We encountered an error while creating the user. Please try again later."
+msgstr "Beim Erstellen des Benutzers ist ein Fehler aufgetreten. Bitte versuchen Sie es später erneut."
+
+#. alt: "Wir warten noch darauf, dass andere Unterzeichner dieses Dokument unterzeichnen.<0/>Wir benachrichtigen dich, sobald es bereit ist."
+msgid "We're still waiting for other signers to sign this document.<0/>We'll notify you as soon as it's ready."
+msgstr "Wir warten noch darauf, dass andere Unterzeichner dieses Dokument unterzeichnen.<0/>Wir benachrichtigen Sie, sobald es bereit ist."
+
+#. alt: "Wir haben dein Passwort wie gewünscht geändert. Du kannst dich jetzt mit deinem neuen Passwort anmelden."
+msgid "We've changed your password as you asked. You can now sign in with your new password."
+msgstr "Wir haben Ihr Passwort wie gewünscht geändert. Sie können sich jetzt mit Ihrem neuen Passwort anmelden."
+
+#. alt: "Wir haben API-Aktivitäten in deinem Konto festgestellt, die die Fair-Use-Grenzen deines aktuellen Tarifs überschreiten. Vorsorglich wurde neue API-Aktivität vorübergehend bis zur Überprüfung pausiert."
+msgid "We've noticed API activity on your account that exceeds the fair use limits of your current plan. As a precaution, new API activity has been temporarily paused pending review."
+msgstr "Wir haben API-Aktivitäten in Ihrem Konto festgestellt, die die Fair-Use-Grenzen Ihres aktuellen Tarifs überschreiten. Vorsorglich wurde neue API-Aktivität vorübergehend bis zur Überprüfung pausiert."
+
+#. alt: "Wir haben Dokumentenaktivitäten in deinem Konto festgestellt, die die Fair-Use-Grenzen deines aktuellen Tarifs überschreiten. Vorsorglich wurde neue Dokumentenaktivität vorübergehend bis zur Überprüfung pausiert."
+msgid "We've noticed document activity on your account that exceeds the fair use limits of your current plan. As a precaution, new document activity has been temporarily paused pending review."
+msgstr "Wir haben Dokumentenaktivitäten in Ihrem Konto festgestellt, die die Fair-Use-Grenzen Ihres aktuellen Tarifs überschreiten. Vorsorglich wurde neue Dokumentenaktivität vorübergehend bis zur Überprüfung pausiert."
+
+#. alt: "Wir haben E-Mail-Versandaktivitäten in deinem Konto festgestellt, die die Fair-Use-Grenzen deines aktuellen Tarifs überschreiten. Vorsorglich wurde neue E-Mail-Aktivität vorübergehend bis zur Überprüfung pausiert."
+msgid "We've noticed email sending activity on your account that exceeds the fair use limits of your current plan. As a precaution, new email activity has been temporarily paused pending review."
+msgstr "Wir haben E-Mail-Versandaktivitäten in Ihrem Konto festgestellt, die die Fair-Use-Grenzen Ihres aktuellen Tarifs überschreiten. Vorsorglich wurde neue E-Mail-Aktivität vorübergehend bis zur Überprüfung pausiert."
+
+#. alt: "Hast du stattdessen versucht, dieses Dokument zu bearbeiten?"
+msgid "Were you trying to edit this document instead?"
+msgstr "Wollten Sie dieses Dokument stattdessen bearbeiten?"
+
+#. alt: "Du"
+msgid "You"
+msgstr "Sie"
+
+#. alt: "Du bist dabei, <0>{organisationName}</0> zu löschen. Diese Aktion kann nicht rückgängig gemacht werden. Alle Teams werden entfernt und alle Dokumente werden dem Servicekonto des gelöschten Kontos zugeordnet."
+msgid "You are about to delete <0>{organisationName}</0>. This action is not reversible. All teams will be removed and all documents will be orphaned to the deleted-account service account."
+msgstr "Sie sind dabei, <0>{organisationName}</0> zu löschen. Diese Aktion kann nicht rückgängig gemacht werden. Alle Teams werden entfernt und alle Dokumente werden dem Servicekonto des gelöschten Kontos zugeordnet."
+
+#. alt: "Du bist dabei, den folgenden Benutzer aus der Organisation <0>{organisationName}</0> zu entfernen:"
+msgid "You are about to remove the following user from the organisation <0>{organisationName}</0>:"
+msgstr "Sie sind dabei, den folgenden Benutzer aus der Organisation <0>{organisationName}</0> zu entfernen:"
+
+#. alt: "Du bearbeitest aktuell <0>{memberName}</0>."
+msgid "You are currently updating <0>{memberName}</0>."
+msgstr "Sie bearbeiten aktuell <0>{memberName}</0>."
+
+#. alt: "Du bearbeitest aktuell <0>{organisationMemberName}</0>."
+msgid "You are currently updating <0>{organisationMemberName}</0>."
+msgstr "Sie bearbeiten aktuell <0>{organisationMemberName}</0>."
+
+#. alt: "Du kannst diesen Link auch kopieren und in deinen Browser einfügen: {confirmationLink} (Link läuft in 1 Stunde ab)"
+msgid "You can also copy and paste this link into your browser: {confirmationLink} (link expires in 1 hour)"
+msgstr "Sie können diesen Link auch kopieren und in Ihren Browser einfügen: {confirmationLink} (Link läuft in 1 Stunde ab)"
+
+#. alt: "Du kannst diesen Link auch kopieren und in deinen Browser einfügen: {resetPasswordLink} (Link läuft in 24 Stunden ab)"
+msgid "You can also copy and paste this link into your browser: {resetPasswordLink} (link expires in 24 hours)"
+msgstr "Sie können diesen Link auch kopieren und in Ihren Browser einfügen: {resetPasswordLink} (Link läuft in 24 Stunden ab)"
+
+#. alt: "Du kannst deine E-Mail-Einstellungen hier verwalten."
+msgid "You can manage your email preferences here."
+msgstr "Sie können Ihre E-Mail-Einstellungen hier verwalten."
+
+#. alt: "Du kannst dieses Element nicht löschen, weil das Dokument bereits an Empfänger gesendet wurde."
+msgid "You cannot delete this item because the document has been sent to recipients."
+msgstr "Sie können dieses Element nicht löschen, weil das Dokument bereits an Empfänger gesendet wurde."
+
+#. alt: "Du musst es nicht mehr unterschreiben."
+msgid "You don't need to sign it anymore."
+msgstr "Sie müssen es nicht mehr unterschreiben."
+
+#. alt: "Du wurdest eingeladen, {0} auf Documenso beizutreten"
+msgid "You have been invited to join {0} on Documenso"
+msgstr "Sie wurden eingeladen, {0} auf Documenso beizutreten"
+
+#. alt: "Du wurdest von einem Dokument entfernt"
+msgid "You have been removed from a document"
+msgstr "Sie wurden von einem Dokument entfernt"
+
+#. alt: "Du hast das Dokument {0} initiiert, das erfordert, dass du {recipientActionVerb}."
+msgid "You have initiated the document {0} that requires you to {recipientActionVerb} it."
+msgstr "Sie haben das Dokument {0} initiiert, das erfordert, dass Sie {recipientActionVerb}."
+
+#. alt: "Du hast „{documentName}“ unterzeichnet"
+msgid "You have signed “{documentName}”"
+msgstr "Sie haben „{documentName}“ unterzeichnet"
+
+#. alt: "Dein Dokument wurde von einem Administrator gelöscht!"
+msgid "Your document has been deleted by an admin!"
+msgstr "Ihr Dokument wurde von einem Administrator gelöscht!"
+
+#. alt: "Dein Dokument wurde erfolgreich umbenannt."
+msgid "Your document has been successfully renamed."
+msgstr "Ihr Dokument wurde erfolgreich umbenannt."
+
+#. alt: "Deine Organisation wurde gelöscht"
+msgid "Your organisation has been deleted"
+msgstr "Ihre Organisation wurde gelöscht"
+
+#. alt: "Deine Organisation erzeugt API-Anfragen schneller als gewöhnlich, daher werden einige Anfragen vorübergehend gedrosselt."
+msgid "Your organisation is generating API requests faster than normal, so some requests are being temporarily throttled."
+msgstr "Ihre Organisation erzeugt API-Anfragen schneller als gewöhnlich, daher werden einige Anfragen vorübergehend gedrosselt."
+
+#. alt: "Deine Organisation erzeugt Dokumente schneller als gewöhnlich, daher werden einige Anfragen vorübergehend gedrosselt."
+msgid "Your organisation is generating documents faster than normal, so some requests are being temporarily throttled."
+msgstr "Ihre Organisation erzeugt Dokumente schneller als gewöhnlich, daher werden einige Anfragen vorübergehend gedrosselt."
+
+#. alt: "Deine Organisation erzeugt E-Mails schneller als gewöhnlich, daher werden einige Anfragen vorübergehend gedrosselt."
+msgid "Your organisation is generating emails faster than normal, so some requests are being temporarily throttled."
+msgstr "Ihre Organisation erzeugt E-Mails schneller als gewöhnlich, daher werden einige Anfragen vorübergehend gedrosselt."
+
+#. alt: "Dein Passwort wurde aktualisiert."
+msgid "Your password has been updated."
+msgstr "Ihr Passwort wurde aktualisiert."
+
+#. alt: "Deine Vorlage wurde erfolgreich umbenannt."
+msgid "Your template has been successfully renamed."
+msgstr "Ihre Vorlage wurde erfolgreich umbenannt."

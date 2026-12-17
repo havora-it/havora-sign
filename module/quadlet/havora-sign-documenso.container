@@ -1,7 +1,7 @@
 # Elektronische Unterschrift (Documenso, offizielles Image unverändert;
 # ADR 0044). Das Image enthält Code unter der Enterprise-Lizenz von
 # Documenso: nach ADR 0024 kein Spiegel in registry.havora-it.de, sondern
-# direkt vom Hersteller, festgenagelt per Digest des Manifest-Index (v2.21.1,
+# direkt vom Hersteller, festgenagelt per Digest des Manifest-Index (v2.23.1,
 # amd64 + arm64). Ohne cosign-Signatur: policy.json von havora-host nimmt
 # genau dieses Repository an (havora-core >= 0.136.0). Kein AutoUpdate (geht
 # nur mit Tag): eine neue Version kommt als neues Paket mit neuem Digest. Beim Start wendet der Container die Migrationen auf
@@ -18,7 +18,7 @@ After=network-online.target
 ConditionPathExists=%h/seal/seal.env
 
 [Container]
-Image=docker.io/documenso/documenso@sha256:41a69062febc915d1508b87be8c5bbe72ecd3c49232ddcd983490f5f7832f053
+Image=docker.io/documenso/documenso@sha256:0a3221a7075fd88f029bfb132c1bf863f70cc8b2c2302535b983b6b47eca52c2
 ContainerName=havora-sign-documenso
 # PostgreSQL, Authelia, Stalwart und die Brücke erreicht der Container über
 # 127.0.0.1 des Hosts: 169.254.1.3 (pasta), dort leitet nftables 443 auf
@@ -40,6 +40,17 @@ PublishPort=127.0.0.1:8236:3000/tcp
 User=0:0
 Volume=%h/seal:/opt/havora/seal:ro
 Volume=/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+# Deutsche Texte in Sie-Form (Entscheidung Thorsten 2026-12-17): eigene
+# Fassung der Kataloge, nur lesend über die Dateien des Images gelegt; das
+# Image selbst bleibt unverändert und ungespiegelt (ADR 0044). Erzeugt von
+# tools/build-sie-catalogs aus i18n/de-sie.po für genau diesen Digest
+# havora-sign: Sie-Kataloge (Anfang)
+Volume=/usr/share/havora/modules/sign/documenso-i18n/web-de-sie.js:/app/apps/remix/build/server/hono/packages/lib/translations/de/web.mjs:ro
+Volume=/usr/share/havora/modules/sign/documenso-i18n/web-de-sie.js:/app/apps/remix/build/server/assets/web-CgdIDjJO.js:ro
+Volume=/usr/share/havora/modules/sign/documenso-i18n/web-de-sie.js:/app/apps/remix/build/server/assets/web-DmYOJ2Rq.js:ro
+Volume=/usr/share/havora/modules/sign/documenso-i18n/web-de-sie.js:/app/apps/remix/build/client/assets/web-B9Nateix.js:ro
+Volume=/usr/share/havora/modules/sign/documenso-i18n/web-de-sie.js:/app/apps/remix/build/client/assets/web-CON5ATE7.js:ro
+# havora-sign: Sie-Kataloge (Ende)
 EnvironmentFile=%h/documenso.env
 EnvironmentFile=%h/seal/seal.env
 # start.sh reicht SIGTERM nicht weiter (node ohne exec): eigener Start mit

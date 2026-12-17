@@ -1,0 +1,39 @@
+#!/bin/sh
+# Deutsche Kataloge von Documenso in Sie-Form erzeugen (nur für Entwickler,
+# nach jedem neuen Digest im Quadlet und nach Änderungen an i18n/de-sie.po).
+#
+# Aufruf: tools/build-sie-catalogs   (braucht podman; lädt das Image aus
+# module/quadlet/havora-sign-documenso.container)
+#
+# Startet das offizielle Image ohne Netz mit tools/sie-catalogs.mjs, schreibt
+# module/documenso-i18n/web-de-sie.js und manifest.json und trägt die Pfade
+# als Volume=-Zeilen zwischen den Markierungen im Quadlet ein. Danach Diff
+# prüfen und committen (tests/test_sie_catalogs.py prüft den Stand).
+set -eu
+cd "$(dirname "$0")/.."
+quadlet=module/quadlet/havora-sign-documenso.container
+image=$(sed -n 's/^Image=//p' "$quadlet")
+out=module/documenso-i18n
+mkdir -p "$out"
+podman pull -q "$image" >/dev/null
+podman run --rm --network none --user 0:0 --entrypoint node \
+	-v "$PWD/tools/sie-catalogs.mjs:/sie/sie-catalogs.mjs:ro" \
+	-v "$PWD/i18n/de-sie.po:/sie/de-sie.po:ro" \
+	-v "$PWD/$out:/out" \
+	"$image" /sie/sie-catalogs.mjs /sie/de-sie.po /out
+python3 - "$quadlet" "$out/manifest.json" "$image" <<'PY'
+import json, sys
+quadlet, manifest, image = sys.argv[1:]
+m = json.load(open(manifest))
+m["image"] = image
+json.dump(m, open(manifest, "w"), indent=2)
+open(manifest, "a").write("\n")
+begin, end = "# havora-sign: Sie-Kataloge (Anfang)", "# havora-sign: Sie-Kataloge (Ende)"
+text = open(quadlet).read()
+lines = [begin] + [f"Volume=/usr/share/havora/modules/sign/documenso-i18n/{name}:/{path}:ro"
+                   for name, paths in m["files"].items() for path in paths] + [end]
+head, rest = text.split(begin + "\n", 1)
+_, tail = rest.split(end + "\n", 1)
+open(quadlet, "w").write(head + "\n".join(lines) + "\n" + tail)
+PY
+echo "Kataloge: $out (Image $image)"

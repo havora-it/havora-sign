@@ -236,7 +236,7 @@ def test_quadlet_rules():
     q.read_string(text)
     c, s = q["Container"], q["Service"]
     # Herstellerimage per Digest, kein Spiegel und kein AutoUpdate (ADR 0024/0044)
-    assert c["Image"] == "docker.io/documenso/documenso@sha256:41a69062febc915d1508b87be8c5bbe72ecd3c49232ddcd983490f5f7832f053"
+    assert c["Image"] == "docker.io/documenso/documenso@sha256:0a3221a7075fd88f029bfb132c1bf863f70cc8b2c2302535b983b6b47eca52c2"
     assert "AutoUpdate" not in c
     assert c["PublishPort"].startswith("127.0.0.1:8236:")
     assert c["Notify"] == "healthy" and c["HealthOnFailure"] == "kill"
@@ -1416,3 +1416,21 @@ def test_setup_passes_email_defaults_and_remembers(tmp_path):
     assert spec["previous_subject"] is None
     done, spec, _ = run_setup(tmp_path)
     assert spec["previous_subject"] == spec["email_subject"] and spec["previous_message"] == spec["email_message"]
+
+
+def test_status_email_defaults_problem():
+    """havora status warnt, wenn der Trigger für den Standardbetreff fehlt oder nicht greift."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("sign_status", str(MODULE / "bin/status"))
+    spec = importlib.util.spec_from_loader("sign_status", loader)
+    status = importlib.util.module_from_spec(spec)
+    loader.exec_module(status)
+    check = status.email_defaults_problem
+    assert check({}) is None and check({"documenso": {}}) is None
+    assert check({"documenso": {"email_defaults": {"trigger": True, "probe": "ok", "error": None}}}) is None
+    assert check({"documenso": {"email_defaults": {"trigger": True, "probe": "leer", "error": None}}}) is None
+    assert "fehlt" in check({"documenso": {"email_defaults": {"trigger": False, "probe": None, "error": None}}})
+    assert "greift nicht" in check({"documenso": {"email_defaults": {"trigger": True,
+                                                                     "probe": "greift nicht (Betreff null)"}}})
+    assert "nicht eingerichtet: kaputt" in check({"documenso": {"email_defaults": {"trigger": False, "error": "kaputt"}}})

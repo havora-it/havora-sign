@@ -59,8 +59,17 @@ AGPL-3.0), mit Ablage im Dokumentenarchiv (havora-dms, Paperless-ngx).
   `sign.email_message`). Documenso kennt dafür keine Einstellung je
   Organisation: ein Trigger auf `"DocumentMeta"` setzt den Standard in jeden
   neuen Umschlag ohne eigenen Betreff, bestehende Vorlagen und Entwürfe
-  bekommen ihn von der Einrichtung. Die festen Sätze im Mailtext („… hat dich
-  eingeladen“, „Fahre fort, indem du …“) bleiben in Du-Form (nur mit Patch).
+  bekommen ihn von der Einrichtung. Ein Fehler im Trigger (etwa eine fehlende
+  Spalte nach einem Update von Documenso) verhindert nie das Anlegen eines
+  Dokuments: Die Funktion tut dann nichts und schreibt eine Warnung ins Log von
+  PostgreSQL. Die Einrichtung prüft alle 15 min mit einer Probe (Zeile in
+  einer zurückgerollten Transaktion), ob der Trigger greift; `havora status`
+  warnt, wenn er fehlt oder nicht greift.
+- Sie-Form überall (ab 0.8.0, Entscheidung Thorsten 2026-12-17): Documenso
+  spricht Empfänger auf Deutsch immer mit „Sie“ an, auch in Einladung,
+  Erinnerung, Abschluss und auf der Signierseite. Die rund 100 Du-Formen des
+  deutschen Katalogs ersetzt `i18n/de-sie.po` (Quelle, je Eintrag mit dem
+  bisherigen Text). Siehe „Sie-Form der deutschen Texte“.
 
 ## Einschalten (Testserver)
 
@@ -196,6 +205,15 @@ Siegel (`sign.seal.mode: pki`, Standard): `module/bin/setup` holt es mit `havora
   - Das ist **bewusst so**: Siegel und Siegel-Zwischen-CA tragen nur Document Signing. Damit kann die Siegel-CA keine S/MIME-Zertifikate ausstellen.
 
 Tests: `sh tests/run-in-container.sh` (nur auf pvebuild bzw. in der CI).
+
+### Sie-Form der deutschen Texte
+
+Documenso lädt die übersetzten Texte zur Laufzeit aus Katalog-Modulen, je Sprache eine Datei: `build/server/hono/packages/lib/translations/de/web.mjs` (Mails, Jobs), `build/server/assets/web-<hash>.js` (Seiten auf dem Server) und `build/client/assets/web-<hash>.js` (Browser). Die Texte sind nicht in die übrigen Bundles einkompiliert. havora-sign legt deshalb eine eigene Fassung des deutschen Katalogs nur lesend über diese Dateien (`Volume=` im Quadlet); das Image bleibt unverändert und wird nicht gespiegelt (ADR 0044).
+
+- Quelle: `i18n/de-sie.po` (msgid englisch, msgstr in Sie-Form, Kommentar `#. alt:` mit dem bisherigen deutschen Text), Lizenz wie die Übersetzungen von Documenso (AGPL-3.0).
+- Erzeugen: `tools/build-sie-catalogs` (auf pvebuild, braucht podman) startet das Image aus dem Quadlet ohne Netz mit `tools/sie-catalogs.mjs`: deutsche Kataloge suchen (gleicher Inhalt wie die hono-Datei), Einträge ersetzen (ID und Kompilieren mit `@lingui/message-utils` aus dem Image), `module/documenso-i18n/web-de-sie.js` und `manifest.json` schreiben und die `Volume=`-Zeilen im Quadlet eintragen. Fehlt eine msgid oder hat sich der deutsche Text upstream geändert, bricht es ab.
+- **Update von Documenso:** neuer Digest im Quadlet → `tools/build-sie-catalogs` → Diff prüfen. Neue Du-Formen im Katalog von upstream nachtragen (Suche nach du/dich/dein/Imperativ im `de/web.po` des Tags). `tests/test_sie_catalogs.py` prüft, dass Kataloge, `de-sie.po`, Digest und Quadlet zusammenpassen.
+- Browser, die eine Katalogdatei schon zwischengespeichert haben (Dateiname mit Hash, lange Cache-Dauer), zeigen die alte Fassung bis zum Ablauf ihres Caches.
 
 ## Zielgruppe und bestimmungsgemäße Verwendung
 

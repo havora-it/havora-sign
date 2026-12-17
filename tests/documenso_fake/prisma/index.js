@@ -54,6 +54,7 @@ function model(name) {
 // Standardbetreff braucht (Tabelle havora_email_defaults, Trigger)
 const sql = async (text, ...values) => {
   (db.sql ??= []).push(text.split('\n')[0]);
+  if (db.sql_error && text.startsWith(db.sql_error)) throw new Error(`Test: ${db.sql_error} gescheitert`);
   if (text.startsWith('SELECT key, value FROM havora_email_defaults')) {
     return Object.entries(db.havora_email_defaults ?? {}).map(([key, value]) => ({ key, value }));
   }
@@ -61,14 +62,21 @@ const sql = async (text, ...values) => {
     (db.havora_email_defaults ??= {})[values[0]] = values[1];
     return 1;
   }
-  if (text.startsWith('SELECT 1 FROM pg_trigger')) return db.trigger ? [{ '?column?': 1 }] : [];
+  if (text.startsWith('SELECT tgenabled FROM pg_trigger')) return db.trigger ? [{ tgenabled: db.trigger_enabled ?? 'O' }] : [];
   if (text.startsWith('CREATE TRIGGER')) db.trigger = true;
+  if (text.startsWith('ALTER TABLE "DocumentMeta" ENABLE TRIGGER')) db.trigger_enabled = 'O';
+  if (text.startsWith('INSERT INTO "DocumentMeta"')) {
+    // Probe der Einrichtung: wie der Trigger (oder ein kaputter, db.trigger_broken)
+    const d = db.havora_email_defaults ?? {};
+    const on = db.trigger && (db.trigger_enabled ?? 'O') !== 'D' && !db.trigger_broken;
+    return [{ subject: on ? d.subject || null : null, message: on ? d.message || null : null }];
+  }
   return 0;
 };
 
 export const prisma = new Proxy({
   $executeRawUnsafe: sql,
   $queryRawUnsafe: sql,
-  $transaction: async ops => Promise.all(ops),
+  $transaction: async ops => (typeof ops === 'function' ? ops(prisma) : Promise.all(ops)),
   $disconnect: async () => writeFileSync(FILE, JSON.stringify(db, null, 2)),
 }, { get: (t, k) => (k in t ? t[k] : (t[k] = model(k))) });
