@@ -12,7 +12,8 @@ DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
 cp -a "$src" /build && cd /build
 sh tests/lint.sh
 # Triggerfunktion gegen ein echtes PostgreSQL: Wegwerf-Cluster nur über TCP
-# (Unix-Sockets sind im CI-Container nicht erlaubt), Anmeldung trust
+# (in manchen Containern, z. B. podman auf pvebuild, sind Unix-Sockets
+# nicht erlaubt), Anmeldung trust
 for pgbin in /usr/lib/postgresql/*/bin; do :; done
 install -d -o postgres -g postgres /tmp/pgtest
 su postgres -s /bin/sh -c "$pgbin/initdb -A trust -D /tmp/pgtest/data >/dev/null && \
